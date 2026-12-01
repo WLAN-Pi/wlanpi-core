@@ -78,6 +78,31 @@ than committing a red tree and planning to repair it later.
 6. **Whitespace is handled by ruff** (W291/W293) and `ruff format`. There are
    no whitespace scripts; do not reintroduce them.
 
+## Device behavior
+
+- Intel BE200 (iwlwifi) firmware crashes when an interface scans while a
+  monitor on the same radio is up (#314). Before an iwlwifi scan,
+  `run_interface_scan` takes those monitors down and restores them after
+  (`wlanpi_core/wpa/scan.py:519-618`). Keep that when you change a scan path.
+- A scan uses `iw scan` on a monitor interface or with `detail=full`.
+  Otherwise it uses `wpa_cli` when `wpa_cli status` reports a `wpa_state`,
+  and falls back to `iw scan` (`wlanpi_core/wpa/scan.py:440-447,581-603`). It
+  returns 409 when the same interface is already scanning, when a capture
+  holds a monitor that an iwlwifi scan must pause, or when another iwlwifi
+  scan runs in the same namespace (`wlanpi_core/wpa/scan.py:65-83,565-572`).
+- In classic mode with automatic WLAN management, startup creates a
+  `SystemManager`, which runs `sync_monitor_interfaces` to match monitor
+  interfaces to their managed interfaces (`wlanpi_core/core/system.py:18-23`,
+  `wlanpi_core/app.py:365-477`). `WLAN_MANAGEMENT=manual` and other modes skip
+  it.
+- Activating a namespaced network config deletes the configured interface,
+  moves the phy into the namespace, and creates the interface again there.
+  Monitors and other interfaces on that phy move with it
+  (`wlanpi_core/services/network_namespace_service.py:923-986`). Look an
+  interface up in its namespace, not only in the root one.
+- The API allows 90 requests per minute by default (`wlanpi_core/app.py:757`).
+  A tool that polls needs gaps between calls, or it gets 429.
+
 ## Writing tests
 
 The test suite runs on Python 3.13 only (`tox -e py313`). It must be
@@ -155,13 +180,12 @@ Reuse first, write second:
 - Mark deliberate simplifications that cut a real corner (a global lock, an
   O(n²) scan, a naive heuristic) with a `# ponytail:` comment naming the
   ceiling and the upgrade path.
-- Be terse in replies and in what you read. Prefer `grep`/`glob` and targeted
-  reads over dumping whole files. Run the real gates once, not ad-hoc
-  exploratory commands.
 - Stop and ask the human before: creating a new top-level module or router
   file, or when the request could mean two changes with different API or
   device behavior. Don't spend 20 tool calls on a decision a human answers
   in one message.
+- A fix that adds `null` to a response, runs more commands per request, or
+  changes what a field means is a feature change. Ask first.
 - Verify before committing: run the gates in "Tooling and gates"
   (`tox -e lint && tox -e formatcheck && tox`).
 
