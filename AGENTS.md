@@ -78,6 +78,25 @@ than committing a red tree and planning to repair it later.
 6. **Whitespace is handled by ruff** (W291/W293) and `ruff format`. There are
    no whitespace scripts; do not reintroduce them.
 
+## Device behavior
+
+- Intel BE200 (iwlwifi) firmware crashes when an interface scans while a
+  monitor on the same radio is up (#314). The scan code takes those monitors
+  down and restores them after (`wpa/scan.py:519-618`). Keep that when you
+  change a scan path. A scan returns 409 when a capture holds one of those
+  monitors or another iwlwifi scan is running.
+- A scan prefers `wpa_cli` when a supplicant control socket exists, and falls
+  back to `iw scan`.
+- At startup, `SystemManager` runs `sync_monitor_interfaces`
+  (`core/system.py:147`), which matches monitor interfaces to their managed
+  interfaces.
+- Activating a namespaced network config moves the whole phy into that
+  namespace, and every interface on it, monitors included, goes with it
+  (`services/network_namespace_service.py:923-971`). Look an interface up in
+  its namespace, not only in the root one.
+- The API allows 90 requests per minute by default (`app.py:757`). A tool that
+  polls needs gaps between calls, or it gets 429.
+
 ## Writing tests
 
 The test suite runs on Python 3.13 only (`tox -e py313`). It must be
@@ -155,13 +174,12 @@ Reuse first, write second:
 - Mark deliberate simplifications that cut a real corner (a global lock, an
   O(n²) scan, a naive heuristic) with a `# ponytail:` comment naming the
   ceiling and the upgrade path.
-- Be terse in replies and in what you read. Prefer `grep`/`glob` and targeted
-  reads over dumping whole files. Run the real gates once, not ad-hoc
-  exploratory commands.
 - Stop and ask the human before: creating a new top-level module or router
   file, or when the request could mean two changes with different API or
   device behavior. Don't spend 20 tool calls on a decision a human answers
   in one message.
+- A fix that adds `null` to a response, runs more commands per request, or
+  changes what a field means is a feature change. Ask first.
 - Verify before committing: run the gates in "Tooling and gates"
   (`tox -e lint && tox -e formatcheck && tox`).
 
