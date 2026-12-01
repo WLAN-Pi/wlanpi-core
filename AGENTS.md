@@ -81,21 +81,27 @@ than committing a red tree and planning to repair it later.
 ## Device behavior
 
 - Intel BE200 (iwlwifi) firmware crashes when an interface scans while a
-  monitor on the same radio is up (#314). The scan code takes those monitors
-  down and restores them after (`wpa/scan.py:519-618`). Keep that when you
-  change a scan path. A scan returns 409 when a capture holds one of those
-  monitors or another iwlwifi scan is running.
-- A scan prefers `wpa_cli` when a supplicant control socket exists, and falls
-  back to `iw scan`.
-- At startup, `SystemManager` runs `sync_monitor_interfaces`
-  (`core/system.py:147`), which matches monitor interfaces to their managed
-  interfaces.
-- Activating a namespaced network config moves the whole phy into that
-  namespace, and every interface on it, monitors included, goes with it
-  (`services/network_namespace_service.py:923-971`). Look an interface up in
-  its namespace, not only in the root one.
-- The API allows 90 requests per minute by default (`app.py:757`). A tool that
-  polls needs gaps between calls, or it gets 429.
+  monitor on the same radio is up (#314). Before an iwlwifi scan,
+  `run_interface_scan` takes those monitors down and restores them after
+  (`wlanpi_core/wpa/scan.py:519-618`). Keep that when you change a scan path.
+- A scan uses `iw scan` on a monitor interface or with `detail=full`.
+  Otherwise it uses `wpa_cli` when `wpa_cli status` reports a `wpa_state`,
+  and falls back to `iw scan` (`wlanpi_core/wpa/scan.py:440-447,581-603`). It
+  returns 409 when the same interface is already scanning, when a capture
+  holds a monitor that an iwlwifi scan must pause, or when another iwlwifi
+  scan runs in the same namespace (`wlanpi_core/wpa/scan.py:65-83,565-572`).
+- In classic mode with automatic WLAN management, startup creates a
+  `SystemManager`, which runs `sync_monitor_interfaces` to match monitor
+  interfaces to their managed interfaces (`wlanpi_core/core/system.py:18-23`,
+  `wlanpi_core/app.py:365-477`). `WLAN_MANAGEMENT=manual` and other modes skip
+  it.
+- Activating a namespaced network config deletes the configured interface,
+  moves the phy into the namespace, and creates the interface again there.
+  Monitors and other interfaces on that phy move with it
+  (`wlanpi_core/services/network_namespace_service.py:923-986`). Look an
+  interface up in its namespace, not only in the root one.
+- The API allows 90 requests per minute by default (`wlanpi_core/app.py:757`).
+  A tool that polls needs gaps between calls, or it gets 429.
 
 ## Writing tests
 
