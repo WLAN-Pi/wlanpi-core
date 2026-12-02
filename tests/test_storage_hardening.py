@@ -302,6 +302,14 @@ async def test_downgrade_restores_the_baseline_schema_and_plain_keys(
     assert "token_hash" not in columns
 
 
+def _head_revision() -> str:
+    from alembic.script import ScriptDirectory
+
+    from wlanpi_core.core.migrations import alembic_config
+
+    return ScriptDirectory.from_config(alembic_config()).get_current_head()
+
+
 async def test_failed_first_upgrade_can_be_retried_once_the_key_is_back(
     tmp_path, clocks, monkeypatch
 ):
@@ -334,7 +342,7 @@ async def test_failed_first_upgrade_can_be_retried_once_the_key_is_back(
     try:
         with engine.connect() as conn:
             version = conn.execute(sa.text("SELECT version_num FROM alembic_version"))
-            assert version.scalar_one() == "c3a5e9f0b1d2"
+            assert version.scalar_one() == _head_revision()
     finally:
         engine.dispose()
 
