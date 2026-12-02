@@ -2,7 +2,8 @@
 
 from starlette.requests import Request
 
-from wlanpi_core.app import create_app, rate_limit_key
+from wlanpi_core.app import create_app
+from wlanpi_core.core.rate_limit import rate_limit_key
 
 
 def _request(client: tuple[str, int] | None, real_ip: str | None = None) -> Request:
