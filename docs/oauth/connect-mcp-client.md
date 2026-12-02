@@ -4,6 +4,8 @@ This guide connects an MCP client to a WLAN Pi with OAuth 2.1 sign-in, so the cl
 
 Replace `wlanpi-<name>` with your device's name, for example `wlanpi-a1b`.
 
+Tested client versions: `mcp-remote` 0.17.2 (Node 22) and opencode 2.4.3. The examples pin them; newer versions may work but are not yet verified.
+
 ## Before you start
 
 You need:
@@ -31,7 +33,7 @@ Never set `NODE_TLS_REJECT_UNAUTHORIZED=0`. Point `NODE_EXTRA_CA_CERTS` at the c
      "mcpServers": {
        "wlanpi": {
          "command": "npx",
-         "args": ["-y", "mcp-remote", "https://wlanpi-<name>.local:8767/mcp"],
+         "args": ["-y", "mcp-remote@0.17.2", "https://wlanpi-<name>.local:8767/mcp"],
          "env": {
            "NODE_EXTRA_CA_CERTS": "/path/to/self-signed-wlanpi.cert"
          }
@@ -44,11 +46,11 @@ Never set `NODE_TLS_REJECT_UNAUTHORIZED=0`. Point `NODE_EXTRA_CA_CERTS` at the c
 3. Sign in, check the client and the device on the consent screen, and click **Approve**.
 4. Claude Desktop lists the WLAN Pi tools.
 
-`mcp-remote` registers itself as a client the first time (dynamic client registration), so the consent screen marks it as unverified. That is expected.
+`mcp-remote` registers itself as a client the first time (dynamic client registration), so the consent screen marks it as unverified. That is expected. Its callback is `http://localhost:<port>/oauth/callback` (`127.0.0.1` on Windows), with a port derived from the server URL.
 
 ## opencode
 
-1. Add a remote MCP server to `~/.config/opencode/opencode.json` (or a project `opencode.json`):
+1. With opencode 2.4.3, add a remote MCP server to `~/.config/opencode/opencode.json` (or a project `opencode.json`). If you use `opencode mcp add` instead, it writes the project file unless you pass `--global`.
 
    ```json
    {

@@ -4,7 +4,9 @@ wlanpi-core is the OAuth 2.1 authorization server for WLAN Pi MCP clients. The W
 
 ## Public endpoints
 
-nginx on port 443 proxies these to core. Every error is an RFC 6749 body, `{"error": "...", "error_description": "..."}`, with `Cache-Control: no-store` and `Pragma: no-cache`. The status is 400, except 401 for `invalid_client`, 404 for an unknown path under `/oauth/`, 429 for a rate limit, and 503 for an unset clock. These endpoints never answer 422.
+nginx on port 443 proxies these to core. Errors are RFC 6749 bodies, `{"error": "...", "error_description": "..."}`, with `Cache-Control: no-store` and `Pragma: no-cache`. The status is 400, except 401 for `invalid_client`, 404 for an unknown path under `/oauth/`, and 429 for a rate limit. These endpoints never answer 422.
+
+One error is different. When the clock is not set yet after a reboot, `/oauth/token` gives core's shared clock answer, the same one Bearer-authenticated API calls give: `503 {"error": "AUTH_CLOCK_NOT_SET", "message": "NTP needs set; cannot proceed"}`. It has `message` instead of `error_description` and no `Cache-Control` or `Pragma` headers. Branch on `error`, and retry later.
 
 | Endpoint | Purpose | Limit |
 |---|---|---|
@@ -94,7 +96,7 @@ Body: `token`, optional `token_type_hint` and `client_id`. A refresh token revok
 | Refresh token | 30 days, replaced on each use | `oauth_refresh_tokens`, by sha256 |
 | Grant | 90 days from sign-in | `oauth_grants` |
 
-Lifetimes run on the boot clock during the boot that issued them and fall back to the wall clock after a reboot. If the wall clock is behind after a reboot, the answer is `503 {"error": "AUTH_CLOCK_NOT_SET", ...}` and nothing is revoked.
+Lifetimes run on the boot clock during the boot that issued them and fall back to the wall clock after a reboot. If the wall clock is behind after a reboot, the answer is `503 {"error": "AUTH_CLOCK_NOT_SET", "message": "NTP needs set; cannot proceed"}` and nothing is revoked.
 
 An access token is a core JWT with these extra claims: `aud` (the requested resources), `scope`, `usr` (the account), `cid` (the client) and `gid` (the grant). Its `did` is `oauth:<client_id>`. The core API accepts it only when `aud` contains the core audience. `POST /api/v1/auth/token` refuses tokens that carry `cid`, so they cannot be traded for long-lived tokens.
 
@@ -120,7 +122,7 @@ Set in `/etc/wlanpi-core/config.env` as `KEY=value` lines. Environment variables
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `OAUTH_ISSUER` | `https://wlanpi-<last 3 hex digits of the eth0 MAC>.local` | Issuer and base of every published URL |
+| `OAUTH_ISSUER` | `https://wlanpi-<last 3 hex digits of the eth0 MAC>.local`; without an eth0 MAC, `https://<system hostname>.local` | Issuer and base of every published URL |
 | `OAUTH_CORE_AUDIENCE` | issuer host on port 31415 | Audience the core API accepts |
 | `OAUTH_MCP_RESOURCE` | issuer host on port 8767, path `/mcp` | Audience for wlanpi-mcp |
 | `OAUTH_DCR_ENABLED` | `true` | Allow dynamic client registration |
