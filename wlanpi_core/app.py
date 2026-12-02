@@ -8,14 +8,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
-from slowapi.middleware import SlowAPIMiddleware
 from sqlalchemy import text
 from starlette.staticfiles import StaticFiles
 
@@ -44,7 +41,7 @@ from wlanpi_core.core.config import (
 from wlanpi_core.core.database import DatabaseError, DatabaseManager
 from wlanpi_core.core.logging import configure_logging, get_logger
 from wlanpi_core.core.middleware import ActivityMiddleware
-from wlanpi_core.core.rate_limit import rate_limit_key
+from wlanpi_core.core.rate_limit import API_LIMIT, new_rate_limiter, rate_limit
 from wlanpi_core.core.security import SecurityInitError, SecurityManager
 from wlanpi_core.core.system import SystemManager
 from wlanpi_core.core.token import AUTH_CLOCK_NOT_SET, TokenManager
@@ -736,16 +733,14 @@ def create_app(debug: bool = False) -> FastAPI:
             status_code=503, content={"detail": "Security system unavailable"}
         )
 
-    limiter = Limiter(key_func=rate_limit_key, default_limits=["90/minute"])
-    app.state.limiter = limiter
-    app.add_exception_handler(
-        RateLimitExceeded,
-        _rate_limit_exceeded_handler,  # type: ignore[arg-type]
-    )
-    app.add_middleware(SlowAPIMiddleware)
+    app.state.rate_limiter = new_rate_limiter()
     app.add_middleware(ActivityMiddleware)
 
-    app.include_router(api_router, prefix=settings.API_V1_STR)
+    app.include_router(
+        api_router,
+        prefix=settings.API_V1_STR,
+        dependencies=[Depends(rate_limit(API_LIMIT, scope="api_v1"))],
+    )
     app.state.endpoints = [
         {
             "path": route.path,
