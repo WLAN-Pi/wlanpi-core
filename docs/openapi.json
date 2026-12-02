@@ -4362,8 +4362,8 @@
         "tags": [
           "oauth"
         ],
-        "summary": "Exchange an authorization code for tokens",
-        "description": "Redeem an authorization code (RFC 6749 section 4.1.3, PKCE S256).\n\nSend `application/x-www-form-urlencoded` with `grant_type`, `code`,\n`redirect_uri`, `client_id`, `code_verifier` and optionally one\n`resource` (one of the audiences the code was issued for; omitted means\nall of them). Any repeated parameter is `invalid_request`. The code\nworks once; a replay revokes the grant it issued. The access token lasts\n1 hour. `grant_type=refresh_token` is not supported yet.",
+        "summary": "Exchange an authorization code or refresh token for tokens",
+        "description": "Redeem an authorization code (RFC 6749 section 4.1.3, PKCE S256).\n\nSend `application/x-www-form-urlencoded` with `grant_type`, `code`,\n`redirect_uri`, `client_id`, `code_verifier` and optionally one\n`resource` (one of the audiences the code was issued for; omitted means\nall of them). Any repeated parameter is `invalid_request`. The code\nworks once; a replay revokes the grant it issued. The access token lasts\n1 hour.\n\n`grant_type=refresh_token` with `refresh_token` and `client_id` (and an\noptional `resource` or `scope` within the grant) rotates the refresh\ntoken. Presenting a rotated refresh token again revokes the whole grant.\nThe grant is also revoked when the account is no longer an active sudo\nuser or its password changed since consent.",
         "operationId": "oauth_token_oauth_token_post",
         "responses": {
           "200": {
@@ -4385,6 +4385,32 @@
           },
           "503": {
             "description": "AUTH_CLOCK_NOT_SET: rebooted and the clock is not set"
+          }
+        }
+      }
+    },
+    "/oauth/revoke": {
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Revoke a refresh or access token (RFC 7009)",
+        "description": "Revoke a token; the answer is 200 whether or not the token was known.\n\nSend `application/x-www-form-urlencoded` with `token` and optionally\n`token_type_hint` and `client_id`. A refresh token revokes its whole\ngrant, with every access token issued under it. An access token revokes\nonly itself. A token belonging to another `client_id` is left alone.",
+        "operationId": "oauth_revoke_oauth_revoke_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "RFC 6749 error: `{\"error\": \"...\", \"error_description\": \"...\"}`"
+          },
+          "429": {
+            "description": "Rate limit (30 per minute per address)"
           }
         }
       }

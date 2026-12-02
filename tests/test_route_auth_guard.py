@@ -42,11 +42,11 @@ PUBLIC_ROUTES = frozenset(
         "/api",
         "/api/v1",
         "/favicon.ico",
-        # OAuth authorization server (approval A3); /oauth/revoke joins
-        # when CORE-8 adds it.
+        # OAuth authorization server (approval A3).
         "/.well-known/oauth-authorization-server",
         "/oauth/register",
         "/oauth/token",
+        "/oauth/revoke",
     }
 )
 

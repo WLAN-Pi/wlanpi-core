@@ -7,7 +7,7 @@ Every error is an RFC 6749 JSON body (see core.oauth.OAuthRoute).
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from wlanpi_core.core.config import settings
 from wlanpi_core.core.oauth import (
@@ -19,6 +19,7 @@ from wlanpi_core.core.oauth import (
     parse_token_form,
     register_client,
     registration_response,
+    revoke_token,
 )
 from wlanpi_core.core.rate_limit import address_key, rate_limit
 from wlanpi_core.core.repositories import OAuthRepository
@@ -87,7 +88,7 @@ async def oauth_register(request: Request) -> JSONResponse:
 
 @router.post(
     "/oauth/token",
-    summary="Exchange an authorization code for tokens",
+    summary="Exchange an authorization code or refresh token for tokens",
     dependencies=[
         Depends(rate_limit("30/minute", scope="oauth_token", key=address_key))
     ],
@@ -107,10 +108,41 @@ async def oauth_token(request: Request) -> JSONResponse:
     `resource` (one of the audiences the code was issued for; omitted means
     all of them). Any repeated parameter is `invalid_request`. The code
     works once; a replay revokes the grant it issued. The access token lasts
-    1 hour. `grant_type=refresh_token` is not supported yet.
+    1 hour.
+
+    `grant_type=refresh_token` with `refresh_token` and `client_id` (and an
+    optional `resource` or `scope` within the grant) rotates the refresh
+    token. Presenting a rotated refresh token again revokes the whole grant.
+    The grant is also revoked when the account is no longer an active sudo
+    user or its password changed since consent.
     """
     form = parse_token_form(request.headers.get("Content-Type"), await request.body())
     tokens = await exchange_token(
         request.app.state.db_manager, request.app.state.token_manager, form
     )
     return JSONResponse(content=tokens, headers=NO_STORE)
+
+
+@router.post(
+    "/oauth/revoke",
+    summary="Revoke a refresh or access token (RFC 7009)",
+    dependencies=[
+        Depends(rate_limit("30/minute", scope="oauth_revoke", key=address_key))
+    ],
+    responses={
+        400: OAUTH_ERROR_RESPONSE,
+        429: {"description": "Rate limit (30 per minute per address)"},
+    },
+)
+async def oauth_revoke(request: Request) -> Response:
+    """
+    Revoke a token; the answer is 200 whether or not the token was known.
+
+    Send `application/x-www-form-urlencoded` with `token` and optionally
+    `token_type_hint` and `client_id`. A refresh token revokes its whole
+    grant, with every access token issued under it. An access token revokes
+    only itself. A token belonging to another `client_id` is left alone.
+    """
+    form = parse_token_form(request.headers.get("Content-Type"), await request.body())
+    await revoke_token(request.app.state.db_manager, form)
+    return Response(status_code=200, headers=NO_STORE)

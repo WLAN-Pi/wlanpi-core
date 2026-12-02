@@ -43,7 +43,7 @@ from wlanpi_core.core.config import (
 from wlanpi_core.core.database import DatabaseError, DatabaseManager
 from wlanpi_core.core.logging import configure_logging, get_logger
 from wlanpi_core.core.middleware import ActivityMiddleware
-from wlanpi_core.core.oauth import ensure_first_party_clients
+from wlanpi_core.core.oauth import cleanup_expired, ensure_first_party_clients
 from wlanpi_core.core.rate_limit import API_LIMIT, new_rate_limiter, rate_limit
 from wlanpi_core.core.security import SecurityInitError, SecurityManager
 from wlanpi_core.core.system import SystemManager
@@ -113,10 +113,24 @@ class ApplicationHealthManager:
             try:
                 await asyncio.sleep(self.health_check_interval)
                 await self._check_application_health()
+                await self._cleanup_oauth()
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 self.log.error(f"Health check failed: {e}")
+
+    async def _cleanup_oauth(self) -> None:
+        """Delete expired OAuth rows and idle DCR clients (plan 1.5)."""
+        db_manager = getattr(self.app.state, "db_manager", None)
+        if db_manager is None:
+            return
+        try:
+            counts = await cleanup_expired(db_manager)
+        except Exception as e:
+            self.log.error(f"OAuth cleanup failed: {e}")
+            return
+        if any(counts.values()):
+            self.log.info(f"OAuth cleanup removed {counts}")
 
     async def _check_application_health(self) -> None:
         """Check health of all application components."""
