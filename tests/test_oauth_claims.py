@@ -1,5 +1,7 @@
 """OAuth claims on core tokens, audience enforcement, and the OAuth settings."""
 
+import logging
+import os
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -251,6 +253,7 @@ def _settings(**env):
 
 
 def test_oauth_urls_derive_from_the_eth0_mac(tmp_path, monkeypatch):
+    monkeypatch.delenv("WLANPI_ETH0_MAC", raising=False)
     address = tmp_path / "address"
     address.write_text("DC:A6:32:AB:C9:BE\n")
     monkeypatch.setattr(config_module, "ETH0_ADDRESS", address)
@@ -264,6 +267,7 @@ def test_oauth_urls_derive_from_the_eth0_mac(tmp_path, monkeypatch):
 
 
 def test_oauth_urls_fall_back_to_the_hostname_without_eth0(tmp_path, monkeypatch):
+    monkeypatch.delenv("WLANPI_ETH0_MAC", raising=False)
     monkeypatch.setattr(config_module, "ETH0_ADDRESS", tmp_path / "missing")
     monkeypatch.setattr(config_module.socket, "gethostname", lambda: "WLANPI-Lab")
 
@@ -271,6 +275,15 @@ def test_oauth_urls_fall_back_to_the_hostname_without_eth0(tmp_path, monkeypatch
 
     assert settings.OAUTH_ISSUER == "https://wlanpi-lab.local"
     assert settings.OAUTH_CORE_AUDIENCE == "https://wlanpi-lab.local:31415"
+
+
+def test_eth0_mac_test_hook_matches_the_cert_script(tmp_path, monkeypatch):
+    """WLANPI_ETH0_MAC overrides the file, as in wlanpi-generate-certs.sh."""
+    monkeypatch.setattr(config_module, "ETH0_ADDRESS", tmp_path / "missing")
+    monkeypatch.setenv("WLANPI_ETH0_MAC", "aa:bb:cc:dd:ee:12")
+
+    assert config_module.expected_hostname() == "wlanpi-e12"
+    assert _settings().OAUTH_ISSUER == "https://wlanpi-e12.local"
 
 
 def test_oauth_urls_can_be_overridden_in_the_config_file(tmp_path, monkeypatch):
@@ -290,3 +303,26 @@ def test_environment_overrides_the_derived_audience(tmp_path, monkeypatch):
     monkeypatch.setenv("OAUTH_CORE_AUDIENCE", "https://core.example:31415")
 
     assert _settings().OAUTH_CORE_AUDIENCE == "https://core.example:31415"
+
+
+def test_unreadable_config_env_warns_once_and_continues(tmp_path, monkeypatch, caplog):
+    """A root-owned config.env must not stop a process that cannot read it."""
+    if os.geteuid() == 0:
+        pytest.skip("root reads any file; PermissionError cannot be provoked")
+    monkeypatch.delenv("WLANPI_ETH0_MAC", raising=False)
+    monkeypatch.setattr(config_module, "ETH0_ADDRESS", tmp_path / "missing")
+    monkeypatch.setattr(config_module.socket, "gethostname", lambda: "wlanpi-lab")
+    monkeypatch.setattr(config_module, "_warned_unreadable_config_env", False)
+    env_file = tmp_path / "config.env"
+    env_file.write_text("OAUTH_ISSUER=https://from-file.example\n")
+    env_file.chmod(0)
+    monkeypatch.setitem(Settings.model_config, "env_file", str(env_file))
+
+    with caplog.at_level(logging.WARNING, logger="wlanpi_core.core.config"):
+        first = config_module.load_settings()
+        second = config_module.load_settings()
+
+    assert first.OAUTH_ISSUER.startswith("https://wlanpi-")
+    assert second.WLAN_MANAGEMENT == first.WLAN_MANAGEMENT
+    warnings = [r for r in caplog.records if "config.env" in r.getMessage()]
+    assert len(warnings) == 1

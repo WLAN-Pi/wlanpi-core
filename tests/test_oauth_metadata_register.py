@@ -247,3 +247,30 @@ def test_first_party_client_is_preseeded_once_and_not_counted(server):
 def test_invalid_client_is_always_401():
     assert OAuthError("invalid_client", "unknown client").status_code == 401
     assert OAuthError("invalid_grant", "bad code").status_code == 400
+
+
+def test_unknown_path_under_oauth_gets_rfc6749_404_with_no_store(server):
+    resp = server.get("/oauth/introspect")
+
+    assert resp.status_code == 404
+    assert resp.json()["error"] == "not_found"
+    assert "error_description" in resp.json()
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["Pragma"] == "no-cache"
+
+
+def test_arbitrary_path_under_oauth_gets_rfc6749_404(server):
+    resp = server.get("/oauth/xyz")
+
+    assert resp.status_code == 404
+    assert resp.json()["error"] == "not_found"
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["Pragma"] == "no-cache"
+
+
+def test_unknown_path_outside_oauth_keeps_default_404(server):
+    resp = server.get("/nowhere")
+
+    assert resp.status_code == 404
+    assert resp.json() == {"detail": "Not Found"}
+    assert "Cache-Control" not in resp.headers

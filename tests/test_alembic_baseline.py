@@ -79,3 +79,45 @@ def test_upgrade_to_head_creates_model_schema_and_downgrade_drops_it():
             assert sa.inspect(conn).get_table_names() == []
     finally:
         engine.dispose()
+
+
+def test_oauth_revision_skips_tables_that_create_all_already_made():
+    """A device that ran the OAuth stack before CORE-0a has the tables live.
+
+    Its database has no alembic_version, so startup stamps the baseline and
+    then runs this revision against existing tables: the upgrade must be a
+    no-op that keeps the rows, and re-running it must not fail.
+    """
+    oauth_revision = _revisions_base_to_head()[-1]
+    engine = sa.create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(engine)
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "INSERT INTO oauth_clients (client_id, redirect_uris, dynamic) "
+                    "VALUES ('pre-registered', '[]', 0)"
+                )
+            )
+
+        with engine.begin() as conn:
+            with Operations.context(MigrationContext.configure(conn)):
+                oauth_revision.upgrade()
+            rows = (
+                conn.execute(sa.text("SELECT client_id FROM oauth_clients"))
+                .scalars()
+                .all()
+            )
+        assert rows == ["pre-registered"]
+
+        with engine.connect() as conn:
+            assert (
+                compare_metadata(MigrationContext.configure(conn), Base.metadata) == []
+            )
+
+        with engine.begin() as conn:
+            with Operations.context(MigrationContext.configure(conn)):
+                oauth_revision.upgrade()
+                oauth_revision.downgrade()
+    finally:
+        engine.dispose()

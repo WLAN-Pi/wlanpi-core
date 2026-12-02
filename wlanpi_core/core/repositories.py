@@ -421,11 +421,21 @@ class OAuthRepository(BaseRepository):
         )
 
     async def take_pending_request(self, request_id: str) -> OAuthPendingRequest | None:
-        """Return and delete the pending request, so a request id is used once."""
-        row = await self.get_pending_request(request_id)
-        if row is not None:
-            await self.delete(row)
-        return row
+        """Delete the pending request and return its row, so it works once.
+
+        The DELETE is the decision: SQLite serializes writes, so two
+        submissions for one request id cannot both consume it (a
+        get-then-delete could race and issue two codes). Take happens
+        first in its transaction; on a deferred transaction SQLite
+        upgrades in place and a concurrent upgrade fails loudly with
+        "database is locked" rather than double-consuming.
+        """
+        result = await self._session.execute(
+            delete(OAuthPendingRequest)
+            .where(OAuthPendingRequest.request_hash == oauth_secret_hash(request_id))
+            .returning(OAuthPendingRequest)
+        )
+        return result.scalars().first()
 
     async def add_code(
         self,
