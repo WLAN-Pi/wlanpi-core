@@ -1,5 +1,7 @@
 """Refresh rotation, revocation, revocation hooks and cleanup (CORE-8)."""
 
+import base64
+import json
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
@@ -236,6 +238,31 @@ def test_refresh_resource_and_scope_stay_within_the_grant(live):
         _refresh(live, refresh, resource="https://evil.example/mcp"), "invalid_target"
     )
     assert _refresh(live, refresh, scope="wlanpi").status_code == 200
+
+
+def _aud(access_token):
+    """Read the aud claim without verifying it."""
+    payload = access_token.split(".")[1]
+    padded = payload + "=" * (-len(payload) % 4)
+    return json.loads(base64.urlsafe_b64decode(padded))["aud"]
+
+
+@pytest.mark.parametrize(
+    ("resource", "aud"),
+    [(None, [CORE, MCP]), (MCP, [CORE, MCP]), (CORE, [CORE])],
+    ids=["omitted", "mcp", "core"],
+)
+def test_refresh_keeps_mcp_implying_core(live, resource, aud):
+    tokens = _login(live)
+
+    extra = {} if resource is None else {"resource": resource}
+    refreshed = _refresh(live, tokens["refresh_token"], **extra)
+
+    assert refreshed.status_code == 200
+    access = refreshed.json()["access_token"]
+    assert _aud(access) == aud
+    # Every shape carries core, so the MCP server can forward it to core.
+    assert _api(live, access) == 200
 
 
 def test_unknown_client_on_refresh_is_invalid_client(live):
