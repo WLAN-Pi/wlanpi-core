@@ -9,7 +9,8 @@ column, and encrypts every plaintext signing_keys.key with the device's
 Fernet key (SecurityManager's key file). secure_delete is on for the
 transaction, so the freed pages that held plaintext are zeroed.
 
-Downgrade is not possible: the plaintext tokens are gone.
+Downgrade restores the schema but not the tokens: they are gone, so every
+stored token stops validating.
 """
 
 import hashlib
@@ -74,6 +75,35 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise NotImplementedError(
-        "c3a5e9f0b1d2 is irreversible: plaintext tokens are no longer stored"
+    """Restore the baseline schema; lossy, because plaintext tokens are gone.
+
+    The token column comes back holding each row's hash, which no presented
+    token equals, so every stored token stops validating and clients sign in
+    again. Signing keys are decrypted, which needs the key file only when an
+    encrypted key exists.
+    """
+    from wlanpi_core.core.security import (
+        ENCRYPTED_KEY_PREFIX,
+        load_fernet,
+        open_signing_key,
     )
+
+    conn = op.get_bind()
+    rows = conn.execute(sa.text("SELECT id, key FROM signing_keys")).all()
+    sealed = [(key_id, key) for key_id, key in rows if key.startswith(ENCRYPTED_KEY_PREFIX)]
+    if sealed:
+        fernet = load_fernet()
+        for key_id, key in sealed:
+            conn.execute(
+                sa.text("UPDATE signing_keys SET key = :key WHERE id = :id"),
+                {"key": open_signing_key(key, fernet), "id": key_id},
+            )
+    with op.batch_alter_table("tokens", recreate="always") as batch:
+        batch.alter_column(
+            "token_hash",
+            new_column_name="token",
+            existing_type=sa.String(length=64),
+            type_=sa.TEXT(),
+        )
+        batch.drop_constraint("uq_tokens_token_hash", type_="unique")
+        batch.create_unique_constraint("uq_tokens_token", ["token"])

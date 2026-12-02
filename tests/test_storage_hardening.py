@@ -270,3 +270,32 @@ async def test_verify_token_logs_no_token_fragment(tmp_path, clocks, fernet, cap
 
     for fragment in (token[:20], token[-20:], token.split(".")[2][:12]):
         assert fragment not in caplog.text
+
+
+async def test_downgrade_restores_the_baseline_schema_and_plain_keys(
+    tmp_path, clocks, fernet
+):
+    """Downgrading is lossy: keys decrypt, but tokens no longer validate."""
+    from alembic import command
+    from wlanpi_core.core.migrations import alembic_config
+
+    db_path = tmp_path / "tokens.db"
+    _legacy_database(db_path, _legacy_token())
+    db = DatabaseManager(database_url=f"sqlite+aiosqlite:///{db_path}")
+    try:
+        await db.initialize_models()
+    finally:
+        await db.cleanup()
+
+    engine = sa.create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.begin() as conn:
+            command.downgrade(alembic_config(conn), "6b98c9fd8477")
+        with engine.connect() as conn:
+            (key,) = conn.execute(sa.text("SELECT key FROM signing_keys")).one()
+            columns = {c["name"] for c in sa.inspect(conn).get_columns("tokens")}
+    finally:
+        engine.dispose()
+    assert key == RAW_KEY
+    assert "token" in columns
+    assert "token_hash" not in columns
