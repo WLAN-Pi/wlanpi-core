@@ -227,10 +227,13 @@ def test_access_token_works_on_api_routes_and_whoami(live):
     ("authorize_resource", "token_resource", "aud"),
     [
         (None, None, [CORE, MCP]),
-        (None, MCP, [MCP]),
+        (None, MCP, [CORE, MCP]),
         (None, CORE, [CORE]),
-        (None, "https://WLANPI-abc.local:8767/mcp/", [MCP]),
-        (MCP, None, [MCP]),
+        (None, "https://WLANPI-abc.local:8767/mcp/", [CORE, MCP]),
+        (MCP, None, [CORE, MCP]),
+        (MCP, MCP, [CORE, MCP]),
+        (CORE, None, [CORE]),
+        ([CORE, MCP], None, [CORE, MCP]),
     ],
 )
 def test_audience_follows_the_resource(live, authorize_resource, token_resource, aud):
@@ -247,9 +250,26 @@ def test_audience_follows_the_resource(live, authorize_resource, token_resource,
 
 
 def test_resource_outside_the_code_is_invalid_target(live):
-    code = _code(live, resource=MCP)
+    code = _code(live, resource=CORE)
 
-    _error(_token(live, _form(code, resource=CORE)), "invalid_target")
+    _error(_token(live, _form(code, resource=MCP)), "invalid_target")
+
+
+def test_explicit_mcp_resource_token_works_through_passthrough_and_directly(live):
+    """Claude Desktop and opencode send resource=<MCP URL> (RFC 8707).
+
+    In phase-1 passthrough the MCP server forwards that token unchanged to
+    core (CoreClient sends only the Bearer header), so core must accept it.
+    """
+    code = _code(live, resource=MCP)
+    token = _token(live, _form(code, resource=MCP)).json()["access_token"]
+
+    assert _claims(token)["aud"] == [CORE, MCP]
+    forwarded = live.client.get(
+        "/api/v1/profiler/files", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert forwarded.status_code == 200
+    assert _whoami(live, token).status_code == 200
 
 
 def test_wrong_verifier_is_invalid_grant(live):

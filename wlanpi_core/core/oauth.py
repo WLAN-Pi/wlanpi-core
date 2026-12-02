@@ -682,14 +682,19 @@ def _expired(deadline: BootDeadline) -> bool:
 
 
 def _token_resources(raw: str | None, granted: list[str]) -> list[str]:
-    """Return the audiences for the token: a subset of the code's, by default all."""
+    """Return the audiences for the token: a subset of the grant's, by default all.
+
+    The MCP resource implies the core audience (with_implied_audiences), so
+    resource=<MCP> gives [core, MCP]. Grants made since the rule exist always
+    hold both whenever they hold MCP.
+    """
     if raw is None:
-        return list(granted)
+        return with_implied_audiences(list(granted))
     by_normalized = {normalize_resource(uri): uri for uri in granted}
     normalized = normalize_resource(raw)
     if normalized is None or normalized not in by_normalized:
         raise OAuthError("invalid_target", "resource was not granted")
-    return [by_normalized[normalized]]
+    return with_implied_audiences([by_normalized[normalized]])
 
 
 async def _redeem_code(
