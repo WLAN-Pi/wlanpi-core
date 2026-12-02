@@ -139,6 +139,43 @@
         ]
       }
     },
+    "/api/v1/auth/whoami": {
+      "get": {
+        "tags": [
+          "authentication"
+        ],
+        "summary": "Describe the current bearer token",
+        "description": "Return the identity and limits of the presented bearer token.\n\nThe token is validated exactly as on any other route, so a revoked,\nexpired, or wrong-audience token gets 401. The response echoes claims\nonly, never the token. `usr`, `cid` and `scope` are set on OAuth access\ntokens; `aud` is null for legacy tokens. wlanpi-mcp calls this to check a\ntoken before it dispatches a request.",
+        "operationId": "whoami_api_v1_auth_whoami_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhoamiResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Bearer token / HMAC signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/bluetooth/status": {
       "get": {
         "tags": [
@@ -8384,6 +8421,78 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WhoamiResponse": {
+        "properties": {
+          "did": {
+            "type": "string",
+            "title": "Did",
+            "description": "Device id the token was issued to"
+          },
+          "usr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usr",
+            "description": "Local account an OAuth token acts for"
+          },
+          "cid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cid",
+            "description": "OAuth client id"
+          },
+          "aud": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Aud",
+            "description": "Audiences; null for legacy tokens"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope",
+            "description": "OAuth scope"
+          },
+          "exp": {
+            "type": "integer",
+            "title": "Exp",
+            "description": "Expiry, seconds since the Unix epoch"
+          }
+        },
+        "type": "object",
+        "required": [
+          "did",
+          "exp"
+        ],
+        "title": "WhoamiResponse",
+        "description": "Identity and limits of the presented bearer token."
       },
       "WifiCapabilitiesResponse": {
         "properties": {

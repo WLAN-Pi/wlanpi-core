@@ -35,6 +35,7 @@ from wlanpi_core.schemas.auth import (
     Token,
     TokenRequest,
     TokenRevokeResponse,
+    WhoamiResponse,
 )
 
 router = APIRouter()
@@ -340,6 +341,35 @@ async def generate_token(
         raise HTTPException(
             status_code=500, detail="Internal server error during token generation"
         ) from None
+
+
+@router.get(
+    "/whoami",
+    response_model=WhoamiResponse,
+    summary="Describe the current bearer token",
+    responses={401: RESPONSES_AUTH[401]},
+)
+async def whoami(
+    caller: Annotated[TokenValidationResult, Depends(verify_jwt_token)],
+) -> WhoamiResponse:
+    """
+    Return the identity and limits of the presented bearer token.
+
+    The token is validated exactly as on any other route, so a revoked,
+    expired, or wrong-audience token gets 401. The response echoes claims
+    only, never the token. `usr`, `cid` and `scope` are set on OAuth access
+    tokens; `aud` is null for legacy tokens. wlanpi-mcp calls this to check a
+    token before it dispatches a request.
+    """
+    payload = caller.payload or {}
+    return WhoamiResponse(
+        did=caller.device_id or "",
+        usr=caller.user,
+        cid=caller.client_id,
+        aud=caller.audience,
+        scope=caller.scope,
+        exp=int(payload["exp"]),
+    )
 
 
 @router.delete(

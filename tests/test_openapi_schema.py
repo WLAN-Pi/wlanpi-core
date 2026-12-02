@@ -213,3 +213,12 @@ def test_dhcp_renew_documents_networkd_guard(openapi_schema):
     assert "400" in post["responses"]
     assert "409" in post["responses"]
     assert "503" in post["responses"]
+
+
+def test_whoami_documents_its_response(openapi_schema):
+    get = openapi_schema["paths"]["/api/v1/auth/whoami"]["get"]
+    schema = get["responses"]["200"]["content"]["application/json"]["schema"]
+    assert schema == {"$ref": "#/components/schemas/WhoamiResponse"}
+    fields = openapi_schema["components"]["schemas"]["WhoamiResponse"]["properties"]
+    assert set(fields) == {"did", "usr", "cid", "aud", "scope", "exp"}
+    assert "401" in get["responses"]
