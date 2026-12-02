@@ -99,11 +99,15 @@ def downgrade() -> None:
                 {"key": open_signing_key(key, fernet), "id": key_id},
             )
     with op.batch_alter_table("tokens", recreate="always") as batch:
+        batch.drop_constraint("uq_tokens_token_hash", type_="unique")
         batch.alter_column(
             "token_hash",
             new_column_name="token",
             existing_type=sa.String(length=64),
             type_=sa.TEXT(),
         )
-        batch.drop_constraint("uq_tokens_token_hash", type_="unique")
+    # A unique constraint created in the same batch as the rename is dropped
+    # silently on SQLite, and the next upgrade then fails to drop it. Add it
+    # in its own batch, once the column is called token.
+    with op.batch_alter_table("tokens", recreate="always") as batch:
         batch.create_unique_constraint("uq_tokens_token", ["token"])

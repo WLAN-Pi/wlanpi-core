@@ -303,6 +303,57 @@ async def test_downgrade_restores_the_baseline_schema_and_plain_keys(
     assert "token_hash" not in columns
 
 
+async def test_upgrade_downgrade_upgrade_round_trip(tmp_path, clocks, fernet):
+    """A downgraded database must upgrade again (the rollback, then re-release)."""
+    from alembic import command
+
+    from wlanpi_core.core.migrations import alembic_config
+
+    db_path = tmp_path / "tokens.db"
+    token = _legacy_token()
+    _legacy_database(db_path, token)
+    db = DatabaseManager(database_url=f"sqlite+aiosqlite:///{db_path}")
+    try:
+        await db.initialize_models()
+    finally:
+        await db.cleanup()
+
+    engine = sa.create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.begin() as conn:
+            command.downgrade(alembic_config(conn), "6b98c9fd8477")
+        with engine.connect() as conn:
+            unique = sa.inspect(conn).get_unique_constraints("tokens")
+    finally:
+        engine.dispose()
+    # The baseline's constraint is back, so the next upgrade can drop it.
+    assert {"name": "uq_tokens_token", "column_names": ["token"]} in [
+        {"name": u["name"], "column_names": u["column_names"]} for u in unique
+    ]
+
+    db = DatabaseManager(database_url=f"sqlite+aiosqlite:///{db_path}")
+    try:
+        await db.initialize_models()
+        manager = _manager(db, fernet)
+        fresh = await manager.create_token("app")
+        assert (await manager.verify_token(fresh)).is_valid
+        # Lossy by design: the token from before the downgrade stays invalid.
+        assert not (await manager.verify_token(token)).is_valid
+    finally:
+        await db.cleanup()
+
+    engine = sa.create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.connect() as conn:
+            version = conn.execute(sa.text("SELECT version_num FROM alembic_version"))
+            assert version.scalar_one() == _head_revision()
+            columns = {c["name"] for c in sa.inspect(conn).get_columns("tokens")}
+    finally:
+        engine.dispose()
+    assert "token" not in columns
+    assert "token_hash" in columns
+
+
 def _head_revision() -> str:
     from alembic.script import ScriptDirectory
 
