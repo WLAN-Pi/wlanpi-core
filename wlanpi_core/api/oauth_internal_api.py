@@ -22,6 +22,7 @@ from wlanpi_core.core.oauth import (
     decide,
     list_user_grants,
     live_pending_request,
+    require_oauth_enabled,
     revoke_user_grant,
 )
 from wlanpi_core.core.rate_limit import rate_limit
@@ -72,6 +73,7 @@ router = APIRouter(
     route_class=InternalOAuthRoute,
     tags=["oauth"],
     dependencies=[
+        Depends(require_oauth_enabled),
         Depends(verify_local_auth),
         Depends(rate_limit(INTERNAL_LIMIT, scope="oauth_internal", key=route_key)),
     ],

@@ -108,5 +108,6 @@ wlanpi-mcp logout --core https://wlanpi-<name>.local
 | "access_denied" after Approve | The account is not in the `sudo` group, or is locked or expired. |
 | Client reports `temporarily_unavailable` (429) | Too many registrations (10 per hour per address) or token requests (30 per minute). Wait and retry. |
 | Registration returns 404 | Dynamic client registration is turned off on this device (`OAUTH_DCR_ENABLED=false`). |
+| Every `/oauth/` URL and the metadata return 404 | OAuth is turned off on this device (`OAUTH_ENABLED=false`), for example while it waits for a wlanpi-mcp update. |
 
 The endpoints and settings are listed in the [OAuth reference](reference.md). Why the design differs from the MCP specification in places is explained in [OAuth design deviations](deviations.md).

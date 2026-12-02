@@ -19,12 +19,17 @@ from wlanpi_core.core.oauth import (
     parse_token_form,
     register_client,
     registration_response,
+    require_oauth_enabled,
     revoke_token,
 )
 from wlanpi_core.core.rate_limit import address_key, rate_limit
 from wlanpi_core.core.repositories import OAuthRepository
 
-router = APIRouter(route_class=OAuthRoute, tags=["oauth"])
+router = APIRouter(
+    route_class=OAuthRoute,
+    tags=["oauth"],
+    dependencies=[Depends(require_oauth_enabled)],
+)
 
 OAUTH_ERROR_RESPONSE = {
     "description": 'RFC 6749 error: `{"error": "...", "error_description": "..."}`'
