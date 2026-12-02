@@ -389,7 +389,24 @@ def test_wrong_response_type_redirects(live):
 def test_resource_variants_normalize_to_the_mcp_audience(live, resource):
     body = _authorize(live, resource=resource).json()
 
-    assert body["resources"] == [MCP]
+    # The MCP resource implies core during passthrough (deviation 1).
+    assert body["resources"] == [CORE, MCP]
+
+
+@pytest.mark.parametrize(
+    ("resource", "expected"),
+    [
+        (None, [CORE, MCP]),
+        (CORE, [CORE]),
+        (MCP, [CORE, MCP]),
+        ([MCP, CORE], [CORE, MCP]),
+    ],
+    ids=["omitted", "core", "mcp", "both"],
+)
+def test_every_resource_shape_resolves_with_mcp_implying_core(live, resource, expected):
+    params = {} if resource is None else {"resource": resource}
+
+    assert _authorize(live, **params).json()["resources"] == expected
 
 
 def test_default_port_is_dropped_when_normalizing():
@@ -519,7 +536,7 @@ def test_code_is_hashed_and_bound_to_the_request(live, clocks):
     assert row.client_id == "dcr-1"
     assert row.redirect_uri == CALLBACK
     assert row.code_challenge == CHALLENGE
-    assert row.resources == [MCP]
+    assert row.resources == [CORE, MCP]
     assert row.username == "wlanpi"
     assert row.password_fingerprint == "fp1"
     assert row.boot_id == "boot-a"
