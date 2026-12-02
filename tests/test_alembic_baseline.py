@@ -10,6 +10,7 @@ from wlanpi_core.core.models import Base
 
 BASELINE = (
     Path(__file__).resolve().parent.parent
+    / "wlanpi_core"
     / "alembic"
     / "versions"
     / "6b98c9fd8477_initial_migration.py"

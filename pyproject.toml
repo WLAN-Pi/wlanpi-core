@@ -79,6 +79,8 @@ asyncio_default_fixture_loop_scope = "function"
 [tool.ruff]
 target-version = "py313"
 line-length = 88
+# Generated Alembic revisions keep their generated form.
+extend-exclude = ["wlanpi_core/alembic"]
 
 [tool.ruff.lint]
 # D rules: FastAPI serves each endpoint's __doc__ as its OpenAPI description.
