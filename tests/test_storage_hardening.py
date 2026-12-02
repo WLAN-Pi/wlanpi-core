@@ -278,6 +278,7 @@ async def test_downgrade_restores_the_baseline_schema_and_plain_keys(
 ):
     """Downgrading is lossy: keys decrypt, but tokens no longer validate."""
     from alembic import command
+
     from wlanpi_core.core.migrations import alembic_config
 
     db_path = tmp_path / "tokens.db"

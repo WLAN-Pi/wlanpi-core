@@ -9,11 +9,11 @@ is told not to configure logging.
 from pathlib import Path
 
 import sqlalchemy as sa
+from alembic import command
 from alembic.config import Config
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from alembic import command
 from wlanpi_core.core.logging import get_logger
 
 log = get_logger(__name__)
