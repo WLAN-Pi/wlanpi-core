@@ -4113,6 +4113,198 @@
         ]
       }
     },
+    "/api/v1/oauth/internal/authorize": {
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Validate an authorize request and hold it for consent",
+        "description": "Validate the /oauth/authorize query parameters, posted as JSON.\n\nUnknown parameters are ignored. Errors follow RFC 6749 section 4.1.2.1:\nan unknown client or redirect URI gives `redirectable: false` (show an\nerror page); any later error gives `redirectable: true` and a\n`redirect_url` carrying `error` and `state`. On success the request is\nstored for 10 minutes on this boot under the returned `request_id`.",
+        "operationId": "internal_authorize_api_v1_oauth_internal_authorize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorizeParams"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingAuthorization"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not localhost, or not the WebUI's token"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/oauth/internal/requests/{request_id}": {
+      "get": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Show a pending authorize request for consent",
+        "description": "Return the consent details of a pending request that has not expired.",
+        "operationId": "internal_pending_request_api_v1_oauth_internal_requests__request_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsentView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Not localhost, or not the WebUI's token"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/oauth/internal/requests/{request_id}/decision": {
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Record the user's consent decision",
+        "description": "Approve or deny a pending request; the request id works once.\n\nBoth answers are a `redirect_url` on the client's redirect URI: approval\ncarries `code` (valid 60 seconds on this boot) and denial carries\n`error=access_denied`. Approval for an account that is missing, not in\nsudo, locked or expired is answered as a denial.",
+        "operationId": "internal_decision_api_v1_oauth_internal_requests__request_id__decision_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Not localhost, or not the WebUI's token"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/.well-known/oauth-authorization-server": {
       "get": {
         "tags": [
@@ -4296,6 +4488,142 @@
         ],
         "title": "ApiErrorResponse",
         "description": "Machine-readable API error response."
+      },
+      "AuthorizeErrorResponse": {
+        "properties": {
+          "error": {
+            "type": "string",
+            "title": "Error"
+          },
+          "error_description": {
+            "type": "string",
+            "title": "Error Description"
+          },
+          "redirectable": {
+            "type": "boolean",
+            "title": "Redirectable"
+          },
+          "redirect_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redirect Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "error",
+          "error_description",
+          "redirectable"
+        ],
+        "title": "AuthorizeErrorResponse",
+        "description": "An authorize error. redirect_url is present only when redirectable."
+      },
+      "AuthorizeParams": {
+        "properties": {
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          },
+          "redirect_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redirect Uri"
+          },
+          "response_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Type"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "code_challenge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Challenge"
+          },
+          "code_challenge_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Challenge Method"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "resource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource"
+          }
+        },
+        "type": "object",
+        "title": "AuthorizeParams",
+        "description": "The raw /oauth/authorize query parameters, posted as JSON.\n\nUnknown parameters are ignored, so whatever the client sent can be\nforwarded unchanged."
       },
       "BatteryInfo": {
         "properties": {
@@ -4591,6 +4919,55 @@
         "title": "ConnectionsResponse",
         "description": "Socket connections for a namespace."
       },
+      "ConsentView": {
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "title": "Client Id"
+          },
+          "client_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Name"
+          },
+          "is_dynamic": {
+            "type": "boolean",
+            "title": "Is Dynamic"
+          },
+          "redirect_uri": {
+            "type": "string",
+            "title": "Redirect Uri"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "resources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resources"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_id",
+          "client_name",
+          "is_dynamic",
+          "redirect_uri",
+          "scope",
+          "resources"
+        ],
+        "title": "ConsentView",
+        "description": "What the consent screen shows for a pending request."
+      },
       "DateTimeInfo": {
         "properties": {
           "datetime": {
@@ -4668,6 +5045,39 @@
         ],
         "title": "DeactivationResponse",
         "description": "Result of deactivating a configuration."
+      },
+      "DecisionRequest": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "approve": {
+            "type": "boolean",
+            "title": "Approve"
+          }
+        },
+        "type": "object",
+        "required": [
+          "username",
+          "approve"
+        ],
+        "title": "DecisionRequest",
+        "description": "The signed-in user's consent decision."
+      },
+      "DecisionResponse": {
+        "properties": {
+          "redirect_url": {
+            "type": "string",
+            "title": "Redirect Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "redirect_url"
+        ],
+        "title": "DecisionResponse",
+        "description": "Where to send the browser, for approval and denial alike."
       },
       "DeprecatedEndpointResponse": {
         "properties": {
@@ -6920,6 +7330,60 @@
         "type": "object",
         "title": "Pci",
         "description": "List of detected PCI devices."
+      },
+      "PendingAuthorization": {
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "title": "Client Id"
+          },
+          "client_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Name"
+          },
+          "is_dynamic": {
+            "type": "boolean",
+            "title": "Is Dynamic"
+          },
+          "redirect_uri": {
+            "type": "string",
+            "title": "Redirect Uri"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "resources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resources"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_id",
+          "client_name",
+          "is_dynamic",
+          "redirect_uri",
+          "scope",
+          "resources",
+          "request_id"
+        ],
+        "title": "PendingAuthorization",
+        "description": "A validated authorize request, stored until the user decides."
       },
       "PhyCapabilities": {
         "properties": {
@@ -9347,7 +9811,7 @@
   "tags": [
     {
       "name": "oauth",
-      "description": "OAuth 2.1 authorization server for MCP clients: server metadata and dynamic client registration, at the app root. Errors use RFC 6749 bodies, never 422."
+      "description": "OAuth 2.1 authorization server for MCP clients: server metadata and dynamic client registration, at the app root. Errors use RFC 6749 bodies, never 422. The `/api/v1/oauth/internal/*` routes serve the WebUI's authorize pages and accept only its localhost token."
     },
     {
       "name": "authentication",

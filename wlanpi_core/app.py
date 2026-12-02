@@ -19,6 +19,7 @@ from starlette.staticfiles import StaticFiles
 from wlanpi_core.__version__ import __license__, __license_url__, __version__
 from wlanpi_core.api.api_v1.api import api_router
 from wlanpi_core.api.oauth_api import router as oauth_router
+from wlanpi_core.api.oauth_internal_api import router as oauth_internal_router
 from wlanpi_core.constants import (
     CONFIG_DIR,
     CREATE_MONITOR_PAIRS_DEFAULT,
@@ -775,6 +776,10 @@ def create_app(debug: bool = False) -> FastAPI:
         if isinstance(route, APIRoute)
     ]
 
+    # Outside api_router: the WebUI's calls get their own budget, not 90/minute.
+    app.include_router(
+        oauth_internal_router, prefix=f"{settings.API_V1_STR}/oauth/internal"
+    )
     app.include_router(oauth_router)
     app.include_router(views_router)
 
