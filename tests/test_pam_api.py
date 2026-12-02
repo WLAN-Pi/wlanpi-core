@@ -9,11 +9,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from wlanpi_core.api.api_v1.endpoints import auth_api
 from wlanpi_core.api.api_v1.endpoints.auth_api import (
-    _account_status,
-    _is_administrator,
-    _pam_change_password,
     pam_authenticate,
     pam_change_password,
 )
@@ -25,12 +21,18 @@ from wlanpi_core.schemas.auth import (
     PAMAuthResponse,
     PAMChangePasswordRequest,
 )
+from wlanpi_core.services import pam_service
+from wlanpi_core.services.pam_service import (
+    _account_status,
+    _is_administrator,
+    _pam_change_password,
+)
 
 
 @pytest.fixture(autouse=True)
 def no_fail_delay(monkeypatch):
     """Keep the non-administrator timing pad out of the test run time."""
-    monkeypatch.setattr("wlanpi_core.api.api_v1.endpoints.auth_api._PAM_FAIL_DELAY", 0)
+    monkeypatch.setattr("wlanpi_core.services.pam_service._PAM_FAIL_DELAY", 0)
 
 
 SUCCESS = 0
@@ -119,7 +121,7 @@ async def test_verify_expired_non_administrator_is_failure():
 async def test_non_administrator_refusal_waits_like_a_wrong_password(monkeypatch, code):
     """A fast refusal would confirm a non-admin's password was right."""
     monkeypatch.setattr(
-        "wlanpi_core.api.api_v1.endpoints.auth_api._PAM_FAIL_DELAY", TEST_FAIL_DELAY
+        "wlanpi_core.services.pam_service._PAM_FAIL_DELAY", TEST_FAIL_DELAY
     )
     started = time.monotonic()
     resp = await _verify("alice", "secret", code, admin=False)
@@ -130,14 +132,12 @@ async def test_non_administrator_refusal_waits_like_a_wrong_password(monkeypatch
 @pytest.mark.parametrize("draw,factor", [(0.0, 0.5), (0.5, 1.0), (1.0, 1.5)])
 def test_fail_delay_spreads_like_libpam(monkeypatch, draw, factor):
     """A fixed sleep would stand out from pam_unix's randomized delay."""
+    monkeypatch.setattr("wlanpi_core.services.pam_service._PAM_FAIL_DELAY", 2.0)
     monkeypatch.setattr(
-        "wlanpi_core.api.api_v1.endpoints.auth_api._PAM_FAIL_DELAY", 2.0
-    )
-    monkeypatch.setattr(
-        "wlanpi_core.api.api_v1.endpoints.auth_api._RNG",
+        "wlanpi_core.services.pam_service._RNG",
         MagicMock(random=lambda: draw),
     )
-    assert auth_api._fail_delay() == pytest.approx(2.0 * factor)
+    assert pam_service._fail_delay() == pytest.approx(2.0 * factor)
 
 
 def test_is_administrator_fails_closed_on_embedded_nul():
@@ -193,7 +193,7 @@ async def test_change_password_non_expired_refusal_waits_like_a_wrong_password(
 ):
     """A fast "failure" would confirm the current password was right."""
     monkeypatch.setattr(
-        "wlanpi_core.api.api_v1.endpoints.auth_api._PAM_FAIL_DELAY", TEST_FAIL_DELAY
+        "wlanpi_core.services.pam_service._PAM_FAIL_DELAY", TEST_FAIL_DELAY
     )
     started = time.monotonic()
     resp = await _change("alice", "current", "new", SUCCESS, SUCCESS, admin=False)
@@ -271,6 +271,7 @@ def test_response_model_status_examples():
 
 
 AUTH_API = "wlanpi_core.api.api_v1.endpoints.auth_api"
+PAM_SERVICE = "wlanpi_core.services.pam_service"
 SUDO_GID = 27
 HASH = "$y$j9T$salt$hash"
 
@@ -284,14 +285,14 @@ def _account(shadow=None, groups=(1000, SUDO_GID), exists=True, read_error=None)
     if read_error:
         opener.side_effect = read_error
     with (
-        patch(f"{AUTH_API}.open", opener, create=True),
+        patch(f"{PAM_SERVICE}.open", opener, create=True),
         patch(
-            f"{AUTH_API}.pwd.getpwnam",
+            f"{PAM_SERVICE}.pwd.getpwnam",
             return_value=MagicMock(pw_gid=1000),
             side_effect=None if exists else KeyError("wlanpi"),
         ),
-        patch(f"{AUTH_API}.grp.getgrnam", return_value=MagicMock(gr_gid=SUDO_GID)),
-        patch(f"{AUTH_API}.os.getgrouplist", return_value=list(groups)),
+        patch(f"{PAM_SERVICE}.grp.getgrnam", return_value=MagicMock(gr_gid=SUDO_GID)),
+        patch(f"{PAM_SERVICE}.os.getgrouplist", return_value=list(groups)),
     ):
         return _account_status("wlanpi")
 
