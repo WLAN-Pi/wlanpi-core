@@ -1,10 +1,11 @@
 """Application settings loaded from the environment."""
 
 import logging
+import socket
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from wlanpi_core import constants
@@ -15,6 +16,32 @@ log = logging.getLogger(__name__)
 VALID_WLAN_MANAGEMENT = ("auto", "manual")
 DEFAULT_ACCESS_TOKEN_EXPIRE_DAYS = 7
 MAX_ACCESS_TOKEN_EXPIRE_DAYS = 365
+# Optional KEY=value overrides; environment variables take precedence.
+CONFIG_ENV_FILE = "/etc/wlanpi-core/config.env"
+ETH0_ADDRESS = Path("/sys/class/net/eth0/address")
+CORE_API_PORT = 31415
+MCP_PORT = 8767
+
+
+def expected_hostname() -> str | None:
+    """Return wlanpi-<last 3 hex digits of the eth0 MAC>, or None without eth0.
+
+    Same rule as expected_hostname in wlanpi-generate-certs.sh, which matches
+    the name wlanpi-rename-at-startup assigns.
+    """
+    try:
+        mac = ETH0_ADDRESS.read_text().strip().replace(":", "").lower()
+    except OSError:
+        return None
+    if len(mac) < 3:
+        return None
+    return f"wlanpi-{mac[-3:]}"
+
+
+def oauth_host() -> str:
+    """Return the .local name OAuth URLs are built on."""
+    host = (expected_hostname() or socket.gethostname()).lower()
+    return host if host.endswith(".local") else f"{host}.local"
 
 
 class Settings(BaseSettings):
@@ -65,7 +92,33 @@ class Settings(BaseSettings):
         )
         return DEFAULT_ACCESS_TOKEN_EXPIRE_DAYS
 
-    model_config = SettingsConfigDict(case_sensitive=True)
+    # OAuth issuer and resource URLs; empty means derive from the hostname.
+    OAUTH_ISSUER: str = ""
+    OAUTH_CORE_AUDIENCE: str = ""
+    OAUTH_MCP_RESOURCE: str = ""
+
+    @model_validator(mode="after")
+    def _derive_oauth_urls(self) -> Self:
+        """Fill unset OAuth URLs from the device's .local hostname."""
+        if not (
+            self.OAUTH_ISSUER and self.OAUTH_CORE_AUDIENCE and self.OAUTH_MCP_RESOURCE
+        ):
+            host = oauth_host()
+            self.OAUTH_ISSUER = self.OAUTH_ISSUER or f"https://{host}"
+            self.OAUTH_CORE_AUDIENCE = (
+                self.OAUTH_CORE_AUDIENCE or f"https://{host}:{CORE_API_PORT}"
+            )
+            self.OAUTH_MCP_RESOURCE = (
+                self.OAUTH_MCP_RESOURCE or f"https://{host}:{MCP_PORT}/mcp"
+            )
+        return self
+
+    model_config = SettingsConfigDict(
+        case_sensitive=True,
+        env_file=CONFIG_ENV_FILE,
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
 
 settings = Settings()
