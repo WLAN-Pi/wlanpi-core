@@ -1,6 +1,7 @@
 """Application settings loaded from the environment."""
 
 import logging
+import os
 import socket
 from pathlib import Path
 from typing import Any, Self
@@ -21,18 +22,23 @@ CONFIG_ENV_FILE = "/etc/wlanpi-core/config.env"
 ETH0_ADDRESS = Path("/sys/class/net/eth0/address")
 CORE_API_PORT = 31415
 MCP_PORT = 8767
+_warned_unreadable_config_env = False
 
 
 def expected_hostname() -> str | None:
     """Return wlanpi-<last 3 hex digits of the eth0 MAC>, or None without eth0.
 
     Same rule as expected_hostname in wlanpi-generate-certs.sh, which matches
-    the name wlanpi-rename-at-startup assigns.
+    the name wlanpi-rename-at-startup assigns. That script honors the
+    WLANPI_ETH0_MAC test hook, so this reads it too.
     """
-    try:
-        mac = ETH0_ADDRESS.read_text().strip().replace(":", "").lower()
-    except OSError:
-        return None
+    mac = os.environ.get("WLANPI_ETH0_MAC") or None
+    if mac is None:
+        try:
+            mac = ETH0_ADDRESS.read_text()
+        except OSError:
+            return None
+    mac = mac.strip().replace(":", "").lower()
     if len(mac) < 3:
         return None
     return f"wlanpi-{mac[-3:]}"
@@ -125,7 +131,29 @@ class Settings(BaseSettings):
     )
 
 
-settings = Settings()
+def load_settings() -> Settings:
+    """Return the settings, tolerating an unreadable config.env.
+
+    /etc/wlanpi-core/config.env is root-owned; a process started by someone
+    else hits PermissionError inside pydantic-settings. Warn once and fall
+    back to environment variables and defaults, the same way wlanpi-mcp's
+    MCP-0 fix handles its config file.
+    """
+    global _warned_unreadable_config_env
+    try:
+        return Settings()
+    except PermissionError:
+        if not _warned_unreadable_config_env:
+            _warned_unreadable_config_env = True
+            log.warning(
+                "Cannot read %s (permission denied); continuing with "
+                "environment variables and defaults",
+                CONFIG_ENV_FILE,
+            )
+        return Settings(_env_file=None)
+
+
+settings = load_settings()
 
 
 def wlan_management_is_manual() -> bool:

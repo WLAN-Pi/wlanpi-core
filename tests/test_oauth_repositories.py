@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -138,6 +139,27 @@ async def test_pending_request_is_stored_by_hash_and_taken_once(db):
     async with db.session() as session:
         repo = OAuthRepository(session)
         assert await repo.take_pending_request(REQUEST_ID) is None
+
+
+@pytest.mark.asyncio
+async def test_two_concurrent_takes_of_one_request_yield_one_winner(db):
+    """A double-submitted consent cannot race two codes out of one request."""
+    async with db.session() as session:
+        await _client(OAuthRepository(session))
+        await _pending(OAuthRepository(session))
+        await session.commit()
+
+    async def _take():
+        async with db.session() as session:
+            row = await OAuthRepository(session).take_pending_request(REQUEST_ID)
+            await session.commit()
+            return row is not None
+
+    first, second = await asyncio.gather(_take(), _take())
+
+    assert first is not second
+    async with db.session() as session:
+        assert await OAuthRepository(session).get_pending_request(REQUEST_ID) is None
 
 
 @pytest.mark.asyncio

@@ -28,11 +28,13 @@ from urllib.parse import (
 )
 
 from fastapi import HTTPException, Request, Response
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from wlanpi_core.core.auth import AuthClockNotSetError
 from wlanpi_core.core.config import settings
@@ -87,7 +89,7 @@ def oauth_error_response(exc: OAuthError) -> JSONResponse:
     )
 
 
-def _from_http_exception(exc: HTTPException) -> OAuthError:
+def _from_http_exception(exc: StarletteHTTPException) -> OAuthError:
     error = {
         401: "invalid_client",
         404: "not_found",
@@ -95,6 +97,21 @@ def _from_http_exception(exc: HTTPException) -> OAuthError:
         503: "temporarily_unavailable",
     }.get(exc.status_code, "invalid_request")
     return OAuthError(error, str(exc.detail), exc.status_code, dict(exc.headers or {}))
+
+
+async def oauth_http_exception_handler(
+    request: Request, exc: StarletteHTTPException
+) -> Response:
+    """Answer unmatched paths under /oauth/ in RFC 6749 form, not FastAPI's.
+
+    A request that matches no route never reaches OAuthRoute, so without
+    this handler /oauth/introspect would return a bare `{"detail": ...}`
+    body without the no-store headers. Everything outside /oauth/ keeps
+    FastAPI's default handling.
+    """
+    if request.url.path.startswith("/oauth/"):
+        return oauth_error_response(_from_http_exception(exc))
+    return await http_exception_handler(request, exc)
 
 
 class OAuthRoute(APIRoute):
