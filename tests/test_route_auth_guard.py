@@ -36,7 +36,18 @@ AUTH_DEPENDENCIES = {
     verify_local_auth,
 }
 
-PUBLIC_ROUTES = frozenset({"/", "/api", "/api/v1", "/favicon.ico"})
+PUBLIC_ROUTES = frozenset(
+    {
+        "/",
+        "/api",
+        "/api/v1",
+        "/favicon.ico",
+        # OAuth authorization server (approval A3); /oauth/token and
+        # /oauth/revoke join when CORE-7 and CORE-8 add them.
+        "/.well-known/oauth-authorization-server",
+        "/oauth/register",
+    }
+)
 
 
 def _api_routes() -> Iterator[tuple[str, APIRoute]]:

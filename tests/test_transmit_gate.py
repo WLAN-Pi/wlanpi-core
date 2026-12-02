@@ -83,6 +83,7 @@ _UNGATED_ROUTES = (
     ("POST", "/api/v1/auth/pam/account"),
     ("POST", "/api/v1/auth/token"),
     ("DELETE", "/api/v1/auth/token"),
+    ("POST", "/oauth/register"),
     ("POST", "/api/v1/auth/signing_key"),
     ("POST", "/api/v1/system/timezone/set"),
     ("POST", "/api/v1/system/timezone/auto"),

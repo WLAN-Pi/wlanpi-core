@@ -18,6 +18,7 @@ from starlette.staticfiles import StaticFiles
 
 from wlanpi_core.__version__ import __license__, __license_url__, __version__
 from wlanpi_core.api.api_v1.api import api_router
+from wlanpi_core.api.oauth_api import router as oauth_router
 from wlanpi_core.constants import (
     CONFIG_DIR,
     CREATE_MONITOR_PAIRS_DEFAULT,
@@ -41,6 +42,7 @@ from wlanpi_core.core.config import (
 from wlanpi_core.core.database import DatabaseError, DatabaseManager
 from wlanpi_core.core.logging import configure_logging, get_logger
 from wlanpi_core.core.middleware import ActivityMiddleware
+from wlanpi_core.core.oauth import ensure_first_party_clients
 from wlanpi_core.core.rate_limit import API_LIMIT, new_rate_limiter, rate_limit
 from wlanpi_core.core.security import SecurityInitError, SecurityManager
 from wlanpi_core.core.system import SystemManager
@@ -571,7 +573,15 @@ class InitializationManager:
             self.log.error(f"Token manager initialization failed: {e}")
             return False
         await self._revoke_pam_client_tokens()
+        await self._preseed_oauth_clients()
         return True
+
+    async def _preseed_oauth_clients(self) -> None:
+        """Create the first-party OAuth clients; failure only limits OAuth."""
+        try:
+            await ensure_first_party_clients(self.app.state.db_manager)
+        except Exception as e:
+            self.log.warning(f"Could not preseed OAuth clients: {e}")
 
     async def _revoke_pam_client_tokens(self) -> None:
         """Revoke the WebUI's PAM tokens so only fresh getjwt (HMAC) ones work.
@@ -765,6 +775,7 @@ def create_app(debug: bool = False) -> FastAPI:
         if isinstance(route, APIRoute)
     ]
 
+    app.include_router(oauth_router)
     app.include_router(views_router)
 
     app.mount(
