@@ -60,6 +60,50 @@ class JWTError(Exception):
     """Raised on JWT errors."""
 
 
+@dataclass(frozen=True)
+class BootDeadline:
+    """A deadline on the boot clock that falls back to the wall clock after a reboot.
+
+    On the boot that set it, only CLOCK_BOOTTIME counts, so a wall-clock jump
+    neither expires nor extends it. After a reboot the wall clock decides; a
+    wall clock behind the start time (NTP not synced yet) raises
+    ``JWTError(AUTH_CLOCK_NOT_SET)`` rather than extending the deadline, and a
+    clock that jumped forward can only expire it early. ``boot_id`` is None for
+    a deadline with no boot binding (legacy tokens without ``bid``/``bexp``),
+    which always uses the wall clock.
+    """
+
+    boot_id: str | None
+    boottime_deadline: float
+    wall_start: float
+    wall_deadline: float
+
+    @classmethod
+    def after(cls, lifetime_seconds: float) -> "BootDeadline":
+        """Return a deadline lifetime_seconds from now on this boot."""
+        wall_now = current_wall_time()
+        return cls(
+            boot_id=current_boot_id(),
+            boottime_deadline=current_boottime() + lifetime_seconds,
+            wall_start=wall_now,
+            wall_deadline=wall_now + lifetime_seconds,
+        )
+
+    def expired(self) -> bool:
+        """Return whether the deadline has passed.
+
+        Raises:
+            JWTError: ``AUTH_CLOCK_NOT_SET`` after a reboot while the wall
+                clock is more than CLOCK_SKEW_TOLERANCE_SEC behind the start.
+        """
+        if self.boot_id is not None and self.boot_id == current_boot_id():
+            return current_boottime() >= self.boottime_deadline
+        now = current_wall_time()
+        if now + CLOCK_SKEW_TOLERANCE_SEC < self.wall_start:
+            raise JWTError(AUTH_CLOCK_NOT_SET)
+        return now >= self.wall_deadline
+
+
 @dataclass
 class TokenValidationResult:
     """Result of token validation containing validation status and metadata."""
@@ -209,11 +253,8 @@ class TokenManager:
     ) -> str:
         """Create and store a JWT for device_id; lifetime defaults to ACCESS_TOKEN_EXPIRE_DAYS."""
         lifetime = expires_delta or timedelta(days=settings.ACCESS_TOKEN_EXPIRE_DAYS)
-        lifetime_seconds = lifetime.total_seconds()
-        wall_now = current_wall_time()
-        expires = datetime.fromtimestamp(wall_now + lifetime_seconds, UTC)
-        boot_id = current_boot_id()
-        boot_expires = current_boottime() + lifetime_seconds
+        deadline = BootDeadline.after(lifetime.total_seconds())
+        expires = datetime.fromtimestamp(deadline.wall_deadline, UTC)
 
         max_retries = 3
         retry_count = 0
@@ -233,11 +274,11 @@ class TokenManager:
                             "iss": "wlanpi-core",
                             "did": device_id,
                             "exp": int(expires.timestamp()),
-                            "iat": int(wall_now),
+                            "iat": int(deadline.wall_start),
                             "kid": str(signing_key.id),
                             "jti": secrets.token_hex(16),
-                            "bid": boot_id,
-                            "bexp": boot_expires,
+                            "bid": deadline.boot_id,
+                            "bexp": deadline.boottime_deadline,
                         }
 
                         jwt_token = jwt.encode(
@@ -309,6 +350,8 @@ class TokenManager:
         if has_bid != has_bexp:
             raise JWTError("Invalid boot lifetime claims")
 
+        bid = None
+        bexp: int | float = 0
         if has_bid:
             bid = payload["bid"]
             if not isinstance(bid, str) or not bid:
@@ -316,17 +359,8 @@ class TokenManager:
             bexp = cls._numeric_claim(payload, "bexp")
             if bexp < 0:
                 raise JWTError("Invalid bexp claim")
-            if bid == current_boot_id():
-                if current_boottime() >= bexp:
-                    raise JWTError("Token expired")
-                return
 
-        now = current_wall_time()
-        if now + CLOCK_SKEW_TOLERANCE_SEC < iat:
-            raise JWTError(AUTH_CLOCK_NOT_SET)
-        payload.validate_iat(now, leeway=CLOCK_SKEW_TOLERANCE_SEC)
-        payload.validate_exp(now, leeway=0)
-        if now >= exp:
+        if BootDeadline(bid, bexp, iat, exp).expired():
             raise JWTError("Token expired")
 
     async def verify_token(self, token: str) -> TokenValidationResult:
