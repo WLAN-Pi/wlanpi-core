@@ -402,6 +402,24 @@ def known_resources() -> dict[str, str]:
     return resources
 
 
+def with_implied_audiences(resources: list[str]) -> list[str]:
+    """Add the core audience to any set that names the MCP resource.
+
+    During phase-1 passthrough (deviation 1) the MCP server forwards the
+    client's token to core, and core rejects a token whose aud lacks the core
+    audience. So the MCP resource implies core: [MCP] becomes [core, MCP],
+    while [core] alone stays [core]. Returns the set in configured order.
+    """
+    known = known_resources()
+    core = known.get(normalize_resource(settings.OAUTH_CORE_AUDIENCE) or "")
+    mcp = known.get(normalize_resource(settings.OAUTH_MCP_RESOURCE) or "")
+    chosen = set(resources)
+    if mcp is not None and core is not None and mcp in chosen:
+        chosen.add(core)
+    ordered = [uri for uri in known.values() if uri in chosen]
+    return ordered + [uri for uri in resources if uri not in ordered]
+
+
 def _loopback(parts: SplitResult) -> bool:
     return parts.scheme == "http" and (parts.hostname or "").lower() in LOOPBACK_HOSTS
 
@@ -462,7 +480,7 @@ def _resources(raw: Any, redirect: dict[str, Any]) -> list[str]:
         if normalized not in known:
             raise AuthorizeError("invalid_target", "Unknown resource", **redirect)
         resources.append(known[normalized])
-    return list(dict.fromkeys(resources))
+    return with_implied_audiences(list(dict.fromkeys(resources)))
 
 
 async def validate_authorize_request(
@@ -669,14 +687,19 @@ def _expired(deadline: BootDeadline) -> bool:
 
 
 def _token_resources(raw: str | None, granted: list[str]) -> list[str]:
-    """Return the audiences for the token: a subset of the code's, by default all."""
+    """Return the audiences for the token: a subset of the grant's, by default all.
+
+    The MCP resource implies the core audience (with_implied_audiences), so
+    resource=<MCP> gives [core, MCP]. Grants made since the rule exist always
+    hold both whenever they hold MCP.
+    """
     if raw is None:
-        return list(granted)
+        return with_implied_audiences(list(granted))
     by_normalized = {normalize_resource(uri): uri for uri in granted}
     normalized = normalize_resource(raw)
     if normalized is None or normalized not in by_normalized:
         raise OAuthError("invalid_target", "resource was not granted")
-    return [by_normalized[normalized]]
+    return with_implied_audiences([by_normalized[normalized]])
 
 
 async def _redeem_code(
