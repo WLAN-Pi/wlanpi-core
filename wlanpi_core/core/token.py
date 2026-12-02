@@ -10,9 +10,10 @@ import warnings
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from authlib.deprecate import AuthlibDeprecationWarning
+from cryptography.fernet import Fernet
 from sqlalchemy import Integer, func, select, text, update
 from sqlalchemy import exc as sqlalchemy_exc
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +21,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from wlanpi_core.core.config import settings
 from wlanpi_core.core.logging import get_logger
 from wlanpi_core.core.models import SigningKey, Token
-from wlanpi_core.core.repositories import DeviceRepository, TokenRepository
+from wlanpi_core.core.repositories import (
+    DeviceRepository,
+    TokenRepository,
+    hash_token,
+)
+from wlanpi_core.core.security import (
+    SecurityInitError,
+    open_signing_key,
+    seal_signing_key,
+)
 from wlanpi_core.services import system_service
 
 # ponytail: authlib.jose warns on import; drop with the joserfc migration (#168).
@@ -123,12 +133,38 @@ class TokenValidationResult:
         }
 
 
+def _new_key_material() -> str:
+    """Return a new random HS256 signing key."""
+    return base64.b64encode(secrets.token_bytes(32)).decode("utf-8")
+
+
 class TokenManager:
     """Manage token issuance, validation, and signing key rotation."""
 
     def __init__(self, app_state: Any) -> None:
         """Keep the application state that holds db_manager."""
         self.app_state = app_state
+
+    def _fernet(self) -> Fernet | None:
+        """Return the SecurityManager's Fernet, or None when there is none.
+
+        The app always initializes a SecurityManager before the TokenManager,
+        so keys are encrypted on devices. Without one (unit tests), keys are
+        stored as before and encrypted keys cannot be read.
+        """
+        security_manager = getattr(self.app_state, "security_manager", None)
+        if security_manager is None:
+            return None
+        try:
+            return cast(Fernet, security_manager.fernet)
+        except SecurityInitError:
+            return None
+
+    def _seal(self, raw_key: str) -> str:
+        return seal_signing_key(raw_key, self._fernet())
+
+    def _open(self, signing_key: SigningKey) -> str:
+        return open_signing_key(signing_key.key, self._fernet())
 
     def _normalize_token(self, token: str | bytes) -> str:
         """Normalize and validate JWT token format."""
@@ -177,9 +213,7 @@ class TokenManager:
         )
         await session.execute(deactivate_keys)
 
-        new_key = SigningKey(
-            key=base64.b64encode(secrets.token_bytes(32)).decode("utf-8"), active=True
-        )
+        new_key = SigningKey(key=self._seal(_new_key_material()), active=True)
         session.add(new_key)
         await session.flush()
 
@@ -243,11 +277,11 @@ class TokenManager:
                         jwt_token = jwt.encode(
                             header={"alg": "HS256", "kid": str(signing_key.id)},
                             payload=claims,
-                            key=signing_key.key,
+                            key=self._open(signing_key),
                         ).decode("utf-8")
 
                         token_model = Token(
-                            token=jwt_token,
+                            token_hash=hash_token(jwt_token),
                             device_id=device_id,
                             key_id=signing_key.id,
                             expires_at=expires,
@@ -331,9 +365,6 @@ class TokenManager:
 
     async def verify_token(self, token: str) -> TokenValidationResult:
         """Verify JWT token and return validation result."""
-        masked_token = token[:20] + "..." + token[-20:] if len(token) > 40 else token
-        log.debug("Verifying token: %s", masked_token)
-
         try:
             normalized_token = self._normalize_token(token)
         except JWTError as exc:
@@ -357,7 +388,7 @@ class TokenManager:
                 )
 
             try:
-                payload = jwt.decode(normalized_token, signing_key.key)
+                payload = jwt.decode(normalized_token, self._open(signing_key))
                 for claim in ("sub", "iss", "did", "kid", "jti", "iat", "exp"):
                     if claim not in payload:
                         raise JWTError(f"Missing required claim: {claim}")
@@ -368,7 +399,7 @@ class TokenManager:
                 if str(payload["kid"]) != str(token_model.key_id):
                     raise JWTError("Invalid signing key claim")
                 self._validate_lifetime(payload)
-            except (JoseError, JWTError) as exc:
+            except (JoseError, JWTError, SecurityInitError) as exc:
                 return TokenValidationResult(is_valid=False, error=str(exc))
 
             return TokenValidationResult(
@@ -446,10 +477,8 @@ class TokenManager:
                 )
                 await session.execute(deactivate_keys)
 
-                new_key = SigningKey(
-                    key=base64.b64encode(secrets.token_bytes(32)).decode("utf-8"),
-                    active=True,
-                )
+                raw_key = _new_key_material()
+                new_key = SigningKey(key=self._seal(raw_key), active=True)
 
                 session.add(new_key)
                 await session.flush()
@@ -474,7 +503,7 @@ class TokenManager:
                         "new_key_id": new_key.id,
                     },
                 )
-                return new_key.id, new_key.key
+                return new_key.id, raw_key
             except Exception as e:
                 await session.rollback()
                 log.exception(

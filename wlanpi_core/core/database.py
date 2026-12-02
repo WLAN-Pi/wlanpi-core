@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -39,6 +40,31 @@ convention = {
     "pk": "pk_%(table_name)s",
 }
 metadata = MetaData(naming_convention=convention)
+
+
+DATABASE_FILE_MODE = 0o600
+_SQLITE_SIDE_FILES = ("", "-wal", "-shm", "-journal")
+
+
+def secure_database_files(database: str | None) -> None:
+    """Make the SQLite file and its side files 0600, and root-owned under root.
+
+    A missing main file is created empty with mode 0600 first, so SQLite
+    never creates it world-readable. In-memory databases are skipped.
+    """
+    if not database or database == ":memory:":
+        return
+    main = Path(database)
+    if not main.exists():
+        main.parent.mkdir(parents=True, exist_ok=True)
+        os.close(os.open(main, os.O_CREAT | os.O_WRONLY, DATABASE_FILE_MODE))
+    for suffix in _SQLITE_SIDE_FILES:
+        path = Path(f"{database}{suffix}")
+        if not path.exists():
+            continue
+        path.chmod(DATABASE_FILE_MODE)
+        if os.geteuid() == 0:
+            os.chown(path, 0, 0)
 
 
 class Base(AsyncAttrs, DeclarativeBase):
@@ -173,12 +199,14 @@ class DatabaseManager:
             try:
                 db_path = Path(DATABASE_PATH).parent
                 db_path.mkdir(parents=True, exist_ok=True)
+                secure_database_files(self._engine.url.database)
 
                 # Migrations first; create_all then adds any table that has
                 # no revision yet and leaves migrated tables alone.
                 await upgrade_database(self._engine)
                 async with self._engine.begin() as conn:
                     await conn.run_sync(Base.metadata.create_all)
+                secure_database_files(self._engine.url.database)
 
                 self._initialized = True
 

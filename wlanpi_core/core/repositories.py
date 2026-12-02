@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 from typing import Any
 
@@ -22,6 +23,11 @@ from wlanpi_core.core.models import (
 log = get_logger(__name__)
 
 
+def hash_token(token_value: str) -> str:
+    """Return the sha256 hex digest stored in place of a token."""
+    return hashlib.sha256(token_value.encode("utf-8")).hexdigest()
+
+
 class TokenRepository(BaseRepository):
     """Repository for managing authentication tokens."""
 
@@ -29,11 +35,11 @@ class TokenRepository(BaseRepository):
         super().__init__(session)
 
     async def get_token_by_value(self, token_value: str) -> Token | None:
-        """Return the token row matching token_value, with its signing key, or None."""
+        """Return the token row for token_value (looked up by hash), or None."""
         query = (
             select(Token)
             .options(selectinload(Token.signing_key))
-            .where(Token.token == token_value)
+            .where(Token.token_hash == hash_token(token_value))
         )
         result = await self._session.execute(query)
         return result.scalar_one_or_none()

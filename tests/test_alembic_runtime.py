@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 import sqlalchemy as sa
 from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from alembic.runtime.environment import EnvironmentContext
 from alembic.script import ScriptDirectory
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -27,6 +29,14 @@ from wlanpi_core.core.models import Base
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ENV_PY = REPO_ROOT / "wlanpi_core" / "alembic" / "env.py"
+
+
+def _load_baseline():
+    path = ENV_PY.parent / "versions" / "6b98c9fd8477_initial_migration.py"
+    spec = importlib.util.spec_from_file_location("baseline_migration", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _db_url(tmp_path: Path, name: str = "tokens.db") -> str:
@@ -96,7 +106,11 @@ async def test_legacy_database_is_stamped_at_baseline_then_upgraded(tmp_path):
     db_path = tmp_path / "tokens.db"
     sync_engine = sa.create_engine(f"sqlite:///{db_path}")
     try:
-        Base.metadata.create_all(sync_engine)
+        # create_all on a pre-migration release made exactly the baseline schema.
+        with sync_engine.begin() as conn:
+            ctx = MigrationContext.configure(conn)
+            with Operations.context(ctx):
+                _load_baseline().upgrade()
         with sync_engine.begin() as conn:
             conn.execute(sa.text("INSERT INTO devices (device_id) VALUES ('legacy')"))
     finally:
