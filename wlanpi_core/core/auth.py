@@ -79,6 +79,20 @@ async def verify_local_auth(
     return result
 
 
+async def validate_bearer(request: Request, token: str) -> TokenValidationResult:
+    """Verify a bearer token once per request.
+
+    The rate limit and the route's auth both need the result; the second
+    caller reuses it instead of querying the token database again.
+    """
+    cached = getattr(request.state, "bearer_validation", None)
+    if isinstance(cached, tuple) and cached[0] == token:
+        return cached[1]
+    result = await request.app.state.token_manager.verify_token(token)
+    request.state.bearer_validation = (token, result)
+    return result
+
+
 async def verify_jwt_token(
     request: Request,
     credentials: HTTPAuthorizationCredentials = DEFAULT_SECURITY,
@@ -88,7 +102,7 @@ async def verify_jwt_token(
         log.error("Authentication failed: No bearer token provided")
         raise HTTPException(status_code=401, detail="Unauthorized")
     token = credentials.credentials
-    validation_result = await request.app.state.token_manager.verify_token(token)
+    validation_result = await validate_bearer(request, token)
     if not validation_result.is_valid:
         log.error(f"Token validation failed: {validation_result.error}")
         if validation_result.error == AUTH_CLOCK_NOT_SET:

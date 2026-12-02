@@ -2,22 +2,17 @@
 
 import asyncio
 import grp
-import ipaddress
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
-from slowapi.middleware import SlowAPIMiddleware
-from slowapi.util import get_remote_address
 from sqlalchemy import text
 from starlette.staticfiles import StaticFiles
 
@@ -46,6 +41,7 @@ from wlanpi_core.core.config import (
 from wlanpi_core.core.database import DatabaseError, DatabaseManager
 from wlanpi_core.core.logging import configure_logging, get_logger
 from wlanpi_core.core.middleware import ActivityMiddleware
+from wlanpi_core.core.rate_limit import API_LIMIT, new_rate_limiter, rate_limit
 from wlanpi_core.core.security import SecurityInitError, SecurityManager
 from wlanpi_core.core.system import SystemManager
 from wlanpi_core.core.token import AUTH_CLOCK_NOT_SET, TokenManager
@@ -67,23 +63,6 @@ async def auth_clock_not_set_handler(request: Request, exc: Exception) -> JSONRe
         status_code=503,
         content={"error": AUTH_CLOCK_NOT_SET, "message": AUTH_CLOCK_MESSAGE},
     )
-
-
-def rate_limit_key(request: Request) -> str:
-    """Return the client address a request's rate limit counts against.
-
-    gunicorn listens on a unix socket behind nginx, so requests carry no peer
-    address and every caller would share one budget. nginx sets X-Real-IP from
-    the connection, replacing any value the client sent.
-    """
-    peer = get_remote_address(request)
-    try:
-        behind_nginx = ipaddress.ip_address(peer).is_loopback
-    except ValueError:
-        behind_nginx = False
-    if not behind_nginx:
-        return peer
-    return request.headers.get("X-Real-IP") or peer
 
 
 # Tables the health check requires; a missing one makes it recreate the database.
@@ -768,16 +747,14 @@ def create_app(debug: bool = False) -> FastAPI:
             status_code=503, content={"detail": "Security system unavailable"}
         )
 
-    limiter = Limiter(key_func=rate_limit_key, default_limits=["90/minute"])
-    app.state.limiter = limiter
-    app.add_exception_handler(
-        RateLimitExceeded,
-        _rate_limit_exceeded_handler,  # type: ignore[arg-type]
-    )
-    app.add_middleware(SlowAPIMiddleware)
+    app.state.rate_limiter = new_rate_limiter()
     app.add_middleware(ActivityMiddleware)
 
-    app.include_router(api_router, prefix=settings.API_V1_STR)
+    app.include_router(
+        api_router,
+        prefix=settings.API_V1_STR,
+        dependencies=[Depends(rate_limit(API_LIMIT, scope="api_v1"))],
+    )
     app.state.endpoints = [
         {
             "path": route.path,
