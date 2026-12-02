@@ -4,6 +4,7 @@ import base64
 import importlib.util
 import logging
 import os
+import sqlite3
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -299,3 +300,98 @@ async def test_downgrade_restores_the_baseline_schema_and_plain_keys(
     assert key == RAW_KEY
     assert "token" in columns
     assert "token_hash" not in columns
+
+
+async def test_failed_first_upgrade_can_be_retried_once_the_key_is_back(
+    tmp_path, clocks, monkeypatch
+):
+    """Review HIGH: a failed first upgrade left an empty alembic_version table."""
+    db_path = tmp_path / "tokens.db"
+    token = _legacy_token()
+    _legacy_database(db_path, token)
+    secrets_dir = tmp_path / "secrets"
+    monkeypatch.setattr(security_module, "SECRETS_DIR", str(secrets_dir))
+
+    db = DatabaseManager(database_url=f"sqlite+aiosqlite:///{db_path}")
+    try:
+        with pytest.raises(SecurityInitError):
+            await db.initialize_models()
+    finally:
+        await db.cleanup()
+
+    secrets_dir.mkdir()
+    key = Fernet.generate_key()
+    (secrets_dir / ENCRYPTION_KEY_FILE).write_bytes(key)
+    db = DatabaseManager(database_url=f"sqlite+aiosqlite:///{db_path}")
+    try:
+        await db.initialize_models()
+        result = await _manager(db, Fernet(key)).verify_token(token)
+    finally:
+        await db.cleanup()
+
+    assert result.is_valid, result.error
+    engine = sa.create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.connect() as conn:
+            version = conn.execute(sa.text("SELECT version_num FROM alembic_version"))
+            assert version.scalar_one() == "c3a5e9f0b1d2"
+    finally:
+        engine.dispose()
+
+
+async def test_a_security_manager_without_a_key_fails_loudly(tmp_path, clocks):
+    """Review MEDIUM: never fall back to plaintext keys behind a SecurityManager."""
+
+    class BrokenSecurityManager:
+        @property
+        def fernet(self):
+            raise SecurityInitError("Fernet not initialized")
+
+    db = DatabaseManager(database_url=f"sqlite+aiosqlite:///{tmp_path / 'tokens.db'}")
+    try:
+        await db.initialize_models()
+        manager = TokenManager(
+            SimpleNamespace(db_manager=db, security_manager=BrokenSecurityManager())
+        )
+        with pytest.raises(SecurityInitError):
+            await manager.create_token("app")
+        async with db.session() as session:
+            keys = (
+                await session.execute(sa.text("SELECT key FROM signing_keys"))
+            ).all()
+    finally:
+        await db.cleanup()
+
+    assert keys == []
+
+
+async def test_wal_database_holds_no_plaintext_while_still_open(
+    tmp_path, clocks, fernet
+):
+    """Review MEDIUM: rewritten pages must leave the main file before close."""
+    db_path = tmp_path / "tokens.db"
+    token = _legacy_token()
+    _legacy_database(db_path, token)
+    engine = sa.create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.connect() as conn:
+            assert conn.exec_driver_sql("PRAGMA journal_mode=WAL").scalar() == "wal"
+    finally:
+        engine.dispose()
+
+    # Another open connection (as in the review) stops SQLite checkpointing
+    # when the app's own connections close, so only the migration runner's
+    # explicit checkpoint can move the rewritten pages into the main file.
+    reader = sqlite3.connect(db_path)
+    db = DatabaseManager(database_url=f"sqlite+aiosqlite:///{db_path}")
+    try:
+        reader.execute("SELECT 1").fetchall()
+        await db.initialize_models()
+        assert (await _manager(db, fernet).verify_token(token)).is_valid
+        raw = _raw(db_path)
+    finally:
+        await db.cleanup()
+        reader.close()
+
+    assert token.encode() not in raw
+    assert RAW_KEY.encode() not in raw

@@ -146,19 +146,18 @@ class TokenManager:
         self.app_state = app_state
 
     def _fernet(self) -> Fernet | None:
-        """Return the SecurityManager's Fernet, or None when there is none.
+        """Return the SecurityManager's Fernet, or None when app_state has none.
 
         The app always initializes a SecurityManager before the TokenManager,
-        so keys are encrypted on devices. Without one (unit tests), keys are
-        stored as before and encrypted keys cannot be read.
+        so keys are encrypted on devices. Only an app_state without a
+        security_manager (unit tests) stores keys unencrypted. A
+        SecurityManager whose key is not loaded raises SecurityInitError
+        rather than falling back to plaintext.
         """
         security_manager = getattr(self.app_state, "security_manager", None)
         if security_manager is None:
             return None
-        try:
-            return cast(Fernet, security_manager.fernet)
-        except SecurityInitError:
-            return None
+        return cast(Fernet, security_manager.fernet)
 
     def _seal(self, raw_key: str) -> str:
         return seal_signing_key(raw_key, self._fernet())

@@ -32,17 +32,35 @@ def alembic_config(connection: Connection | None = None) -> Config:
     return config
 
 
+def _has_revision(connection: Connection, tables: set[str]) -> bool:
+    """Return whether alembic_version exists and records a revision."""
+    if "alembic_version" not in tables:
+        return False
+    query = sa.text("SELECT version_num FROM alembic_version")
+    return connection.execute(query).first() is not None
+
+
 def _upgrade(connection: Connection) -> None:
     tables = set(sa.inspect(connection).get_table_names())
     config = alembic_config(connection)
-    if "alembic_version" not in tables and "tokens" in tables:
-        # Created by create_all before migrations ran: it holds the baseline.
+    # A pre-Alembic tokens.db (made by create_all) holds the baseline. Its
+    # version table can also exist but be empty: SQLite runs the stamp's
+    # CREATE TABLE outside the transaction, so a failed first upgrade leaves
+    # the table behind while the stamped row rolls back.
+    if "tokens" in tables and not _has_revision(connection, tables):
         log.info("Stamping existing database at baseline %s", BASELINE_REVISION)
         command.stamp(config, BASELINE_REVISION)
     command.upgrade(config, "head")
 
 
 async def upgrade_database(engine: AsyncEngine) -> None:
-    """Bring the database to the head revision; raise if a migration fails."""
+    """Bring the database to the head revision; raise if a migration fails.
+
+    Afterwards the WAL is checkpointed and truncated, so pages a migration
+    rewrote (such as plaintext tokens) leave the main file now rather than
+    whenever SQLite next checkpoints. Without WAL this does nothing.
+    """
     async with engine.begin() as connection:
         await connection.run_sync(_upgrade)
+    async with engine.connect() as connection:
+        await connection.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
