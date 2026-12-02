@@ -10,7 +10,9 @@ Core is both the issuer and the only service wlanpi-mcp calls, on the same devic
 
 ## Tokens name two audiences
 
-A token for an MCP client carries `aud = [core API, MCP resource]`, including when the client sends no `resource`. One sign-in then serves both hops, which passthrough needs. A client that asks for one resource gets a token for that one only.
+A token for an MCP client carries `aud = [core API, MCP resource]`, including when the client sends no `resource`. One sign-in then serves both hops, which passthrough needs.
+
+As a consequence of passthrough, the MCP resource implies the core API. A client that sends `resource=<MCP resource>`, as Claude Desktop (through `mcp-remote`) and opencode do per RFC 8707, still gets `aud = [core API, MCP resource]`, because wlanpi-mcp forwards that token to core and core rejects a token whose `aud` lacks the core API. The rule applies at authorization, at the code exchange and at every refresh. A client that asks for the core API alone gets `[core API]`. The implication ends with passthrough, when phase 2 brings token exchange.
 
 ## Anyone on the network can register a client
 

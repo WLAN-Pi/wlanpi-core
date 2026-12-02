@@ -57,7 +57,7 @@ Sent to the WebUI; core validates it in RFC 6749 section 4.1.2.1 order. An unkno
 | `client_id`, `redirect_uri` | Must match a registered client. A loopback redirect may use any port (RFC 8252). |
 | `code_challenge`, `code_challenge_method` | Required; method `S256` only (else `invalid_request`) |
 | `scope` | Omitted or `wlanpi` (else `invalid_scope`) |
-| `resource` | Zero or more of the two audiences below (else `invalid_target`). Omitted means both. |
+| `resource` | Zero or more of the two audiences below (else `invalid_target`). Omitted means both, and the MCP resource implies the core API, so only `resource=<core API>` alone narrows the grant ([deviations](deviations.md)). |
 | `state` | Returned unchanged; up to 1024 characters |
 
 Resources are compared after normalizing: scheme and host lowercased, default port dropped, trailing slashes removed. A successful redirect carries `code`, `state` and `iss`.
@@ -98,7 +98,7 @@ Body: `token`, optional `token_type_hint` and `client_id`. A refresh token revok
 
 Lifetimes run on the boot clock during the boot that issued them and fall back to the wall clock after a reboot. If the wall clock is behind after a reboot, the answer is `503 {"error": "AUTH_CLOCK_NOT_SET", "message": "NTP needs set; cannot proceed"}` and nothing is revoked.
 
-An access token is a core JWT with these extra claims: `aud` (the requested resources), `scope`, `usr` (the account), `cid` (the client) and `gid` (the grant). Its `did` is `oauth:<client_id>`. The core API accepts it only when `aud` contains the core audience. `POST /api/v1/auth/token` refuses tokens that carry `cid`, so they cannot be traded for long-lived tokens.
+An access token is a core JWT with these extra claims: `aud` (the requested resources, with the core API added whenever the MCP resource is present), `scope`, `usr` (the account), `cid` (the client) and `gid` (the grant). Its `did` is `oauth:<client_id>`. The core API accepts it only when `aud` contains the core audience. `POST /api/v1/auth/token` refuses tokens that carry `cid`, so they cannot be traded for long-lived tokens.
 
 `GET /api/v1/auth/whoami` returns `{did, usr, cid, aud, scope, exp}` for the presented token. wlanpi-mcp uses it to validate tokens.
 
