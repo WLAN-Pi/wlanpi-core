@@ -86,6 +86,20 @@ def rate_limit_key(request: Request) -> str:
     return request.headers.get("X-Real-IP") or peer
 
 
+# Tables the health check requires; a missing one makes it recreate the database.
+CRITICAL_TABLES = [
+    "signing_keys",
+    "tokens",
+    "devices",
+    "oauth_clients",
+    "oauth_pending_requests",
+    "oauth_authorization_codes",
+    "oauth_grants",
+    "oauth_refresh_tokens",
+    "oauth_access_tokens",
+]
+
+
 class ApplicationHealthManager:
     """Manager for monitoring and recovering application health."""
 
@@ -142,7 +156,7 @@ class ApplicationHealthManager:
                 try:
                     async with self.app.state.db_manager.session() as session:
                         try:
-                            critical_tables = ["signing_keys", "tokens", "devices"]
+                            critical_tables = CRITICAL_TABLES
                             missing_tables = []
                             for table in critical_tables:
                                 result = await session.execute(

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -16,8 +17,17 @@ from wlanpi_core.core.models import (
     APIDeviceActivity,
     APIDeviceActivityRecent,
     APIDeviceStats,
+    OAuthAccessToken,
+    OAuthAuthorizationCode,
+    OAuthClient,
+    OAuthGrant,
+    OAuthPendingRequest,
+    OAuthRefreshToken,
     Token,
 )
+
+if TYPE_CHECKING:
+    from wlanpi_core.core.token import BootDeadline
 
 log = get_logger(__name__)
 
@@ -301,3 +311,179 @@ class StatsRepository(BaseRepository):
             }
             for token, stats in rows
         ]
+
+
+def oauth_secret_hash(secret: str) -> str:
+    """Return the sha256 hex digest stored in place of an OAuth secret."""
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+class OAuthRepository(BaseRepository):
+    """OAuth clients, pending requests, codes, grants and refresh tokens.
+
+    Request ids, codes and refresh tokens are bearer secrets: methods take the
+    plaintext and store and look up only its sha256. Rows carry a BootDeadline
+    (``row.deadline``); callers decide what an expired row means.
+    """
+
+    async def get_client(self, client_id: str) -> OAuthClient | None:
+        """Return the client with client_id, or None."""
+        return await self._session.get(OAuthClient, client_id)
+
+    async def add_client(
+        self,
+        client_id: str,
+        redirect_uris: list[str],
+        client_name: str | None = None,
+        dynamic: bool = True,
+    ) -> OAuthClient:
+        """Store a new client."""
+        return await self.add(
+            OAuthClient(
+                client_id=client_id,
+                client_name=client_name,
+                redirect_uris=redirect_uris,
+                dynamic=dynamic,
+            )
+        )
+
+    async def add_pending_request(
+        self,
+        request_id: str,
+        client_id: str,
+        redirect_uri: str,
+        state: str | None,
+        code_challenge: str,
+        scope: str,
+        resources: list[str],
+        deadline: BootDeadline,
+    ) -> OAuthPendingRequest:
+        """Store a validated authorize request under the hash of request_id."""
+        row = OAuthPendingRequest(
+            request_hash=oauth_secret_hash(request_id),
+            client_id=client_id,
+            redirect_uri=redirect_uri,
+            state=state,
+            code_challenge=code_challenge,
+            scope=scope,
+            resources=resources,
+        )
+        row.set_deadline(deadline)
+        return await self.add(row)
+
+    async def get_pending_request(self, request_id: str) -> OAuthPendingRequest | None:
+        """Return the pending request for request_id, or None."""
+        return await self._session.get(
+            OAuthPendingRequest, oauth_secret_hash(request_id)
+        )
+
+    async def take_pending_request(self, request_id: str) -> OAuthPendingRequest | None:
+        """Return and delete the pending request, so a request id is used once."""
+        row = await self.get_pending_request(request_id)
+        if row is not None:
+            await self.delete(row)
+        return row
+
+    async def add_code(
+        self,
+        code: str,
+        request: OAuthPendingRequest,
+        username: str,
+        password_fingerprint: str,
+        deadline: BootDeadline,
+    ) -> OAuthAuthorizationCode:
+        """Store an authorization code for an approved request, by hash only."""
+        row = OAuthAuthorizationCode(
+            code_hash=oauth_secret_hash(code),
+            client_id=request.client_id,
+            redirect_uri=request.redirect_uri,
+            code_challenge=request.code_challenge,
+            scope=request.scope,
+            resources=list(request.resources),
+            username=username,
+            password_fingerprint=password_fingerprint,
+        )
+        row.set_deadline(deadline)
+        return await self.add(row)
+
+    async def get_code(self, code: str) -> OAuthAuthorizationCode | None:
+        """Return the code row for code, used or not, or None."""
+        return await self._session.get(OAuthAuthorizationCode, oauth_secret_hash(code))
+
+    async def mark_code_used(
+        self, code: OAuthAuthorizationCode, grant: OAuthGrant
+    ) -> None:
+        """Record that code was redeemed for grant; a later replay finds used_at set."""
+        code.used_at = datetime.now(UTC)
+        code.grant_id = grant.id
+        await self._session.flush()
+
+    async def add_grant(
+        self,
+        username: str,
+        client_id: str,
+        scope: str,
+        resources: list[str],
+        password_fingerprint: str,
+        deadline: BootDeadline,
+    ) -> OAuthGrant:
+        """Store a grant; deadline is its absolute lifetime."""
+        row = OAuthGrant(
+            username=username,
+            client_id=client_id,
+            scope=scope,
+            resources=resources,
+            password_fingerprint=password_fingerprint,
+        )
+        row.set_deadline(deadline)
+        return await self.add(row)
+
+    async def get_grant(self, grant_id: int) -> OAuthGrant | None:
+        """Return the grant with grant_id, or None."""
+        return await self._session.get(OAuthGrant, grant_id)
+
+    async def revoke_grant(self, grant_id: int) -> None:
+        """Revoke a grant and every access token issued under it.
+
+        Its refresh tokens stop working because their grant is revoked.
+        """
+        await self._session.execute(
+            update(OAuthGrant).where(OAuthGrant.id == grant_id).values(revoked=True)
+        )
+        token_ids = select(OAuthAccessToken.token_id).where(
+            OAuthAccessToken.grant_id == grant_id
+        )
+        await self._session.execute(
+            update(Token).where(Token.id.in_(token_ids)).values(revoked=True)
+        )
+        await self._session.flush()
+
+    async def link_access_token(self, grant: OAuthGrant, token: Token) -> None:
+        """Record that token (a tokens row) was issued under grant."""
+        await self.add(OAuthAccessToken(token_id=token.id, grant_id=grant.id))
+
+    async def add_refresh_token(
+        self, token: str, grant: OAuthGrant, deadline: BootDeadline
+    ) -> OAuthRefreshToken:
+        """Store a refresh token for grant, by hash only; deadline is sliding."""
+        row = OAuthRefreshToken(token_hash=oauth_secret_hash(token), grant_id=grant.id)
+        row.set_deadline(deadline)
+        return await self.add(row)
+
+    async def get_refresh_token(self, token: str) -> OAuthRefreshToken | None:
+        """Return the refresh token row for token, rotated or not, or None."""
+        return await self._session.get(OAuthRefreshToken, oauth_secret_hash(token))
+
+    async def rotate_refresh_token(
+        self, old: OAuthRefreshToken, new_token: str, deadline: BootDeadline
+    ) -> OAuthRefreshToken:
+        """Mark old as rotated and store new_token for the same grant.
+
+        A later lookup of old finds rotated_at set, which is reuse.
+        """
+        old.rotated_at = datetime.now(UTC)
+        row = OAuthRefreshToken(
+            token_hash=oauth_secret_hash(new_token), grant_id=old.grant_id
+        )
+        row.set_deadline(deadline)
+        return await self.add(row)
