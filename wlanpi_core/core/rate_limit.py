@@ -16,6 +16,7 @@ from limits import RateLimitItem, parse
 from limits.storage import MemoryStorage
 from limits.strategies import FixedWindowRateLimiter
 from slowapi.util import get_remote_address
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import HTTPConnection, Request
 
 from wlanpi_core.core.auth import is_localhost_request, validate_bearer, verify_hmac
@@ -66,7 +67,8 @@ async def caller_key(request: Request) -> str | None:
     if scheme.lower() == "bearer" and token:
         try:
             result = await validate_bearer(request, token)
-        except Exception:
+        except (OSError, SQLAlchemyError):
+            # Clock or database fault: count by address; auth reports the fault.
             log.warning("Rate limit could not validate a bearer token", exc_info=True)
         else:
             if result.is_valid and result.device_id:

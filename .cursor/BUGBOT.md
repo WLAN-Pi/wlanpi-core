@@ -44,7 +44,7 @@ The Flag rules below name changes that meet this bar.
 - Request and response bodies use pydantic models in `wlanpi_core/schemas/` with `response_model` set. Flag a new route that returns an untyped dict as its contract.
 - Keep live response shapes stable. A removed route returns 410 with `error: ENDPOINT_DEPRECATED` and a `replacement`, stays tagged `deprecated`, and is listed in `docs/API-DEPRECATED-ENDPOINTS.md`. Flag a silent removal or a shape change with no docs note.
 - A docstring or schema change that alters the OpenAPI document must regenerate `docs/openapi.json` with `tox -e openapi` (deps from `requirements.txt`, not a loose venv). Flag a hand edit of that file, or a schema or docstring change that leaves it stale. Placeholders such as `<jwt>` in descriptions must sit inside backticks.
-- The rate limit is per client (`slowapi`, default `90/minute` in `wlanpi_core/app.py`). Flag a global limiter that lets one busy client 429 the WebUI and other local callers.
+- The rate limit is per client: a route dependency in `wlanpi_core/core/rate_limit.py` (default `API_LIMIT = "90/minute"` on `/api/v1`), keyed by device id for bearer callers and by client address otherwise, with localhost HMAC callers exempt. Flag a global limiter that lets one busy client 429 the WebUI and other local callers.
 - Reuse `wlanpi_core/services/`, `schemas/`, `models/`, and `utils/` before adding a helper. Flag a one-caller wrapper or a new dependency when `requests`, `aiosqlite`, `psutil`, or `sqlalchemy` already covers the job.
 
 ## Database and Alembic

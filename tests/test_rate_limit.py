@@ -7,10 +7,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
 from starlette.requests import Request
 
 from wlanpi_core.app import create_app
-from wlanpi_core.core.rate_limit import rate_limit_key
+from wlanpi_core.core.rate_limit import caller_key, rate_limit_key
 from wlanpi_core.core.token import TokenValidationResult
 
 
@@ -145,3 +146,45 @@ def test_routes_outside_the_api_are_not_limited(api):
 
 def test_each_app_counts_separately():
     assert create_app().state.rate_limiter is not create_app().state.rate_limiter
+
+
+def test_limit_and_auth_share_one_token_validation(api):
+    verify = AsyncMock(side_effect=_verify_token)
+    api.state.token_manager = SimpleNamespace(verify_token=verify)
+
+    assert TestClient(api).get(USB, headers=_bearer("token-a")).status_code == 200
+
+    verify.assert_awaited_once_with("token-a")
+
+
+def _bearer_request(verify_token):
+    app = SimpleNamespace(
+        state=SimpleNamespace(token_manager=SimpleNamespace(verify_token=verify_token))
+    )
+    return Request(
+        {
+            "type": "http",
+            "app": app,
+            "headers": [(b"authorization", b"Bearer token-a")],
+            "client": ("192.0.2.7", 50000),
+        }
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", [OSError("no boot id"), OperationalError("", {}, None)]
+)
+async def test_operational_validation_fault_counts_against_the_address(fault):
+    """A clock or database fault must not let one caller skip the limit."""
+    request = _bearer_request(AsyncMock(side_effect=fault))
+
+    assert await caller_key(request) == "ip:192.0.2.7"
+
+
+@pytest.mark.asyncio
+async def test_programming_error_in_validation_is_not_swallowed():
+    request = _bearer_request(AsyncMock(side_effect=AttributeError("bug")))
+
+    with pytest.raises(AttributeError, match="bug"):
+        await caller_key(request)
