@@ -717,7 +717,7 @@ def set_datetime(
         ["timedatectl", "show", "-p", "NTPSynchronized", "--value"]
     ).stdout.strip()
     target_ns = epoch_ms * 1_000_000 + time.monotonic_ns() - received_ns
-    offset_ms = (target_ns - time.time_ns()) // 1_000_000
+    offset_ms = int((target_ns - time.time_ns()) / 1_000_000)
     if synchronized == "yes":
         outcome = "ntp_synchronized"
     elif abs(offset_ms) < CLOCK_STEP_TOLERANCE_MS:
