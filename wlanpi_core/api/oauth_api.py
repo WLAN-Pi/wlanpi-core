@@ -14,7 +14,9 @@ from wlanpi_core.core.oauth import (
     NO_STORE,
     OAuthRoute,
     authorization_server_metadata,
+    exchange_token,
     parse_registration,
+    parse_token_form,
     register_client,
     registration_response,
 )
@@ -81,3 +83,34 @@ async def oauth_register(request: Request) -> JSONResponse:
         content=registration_response(client_id, metadata),
         headers=NO_STORE,
     )
+
+
+@router.post(
+    "/oauth/token",
+    summary="Exchange an authorization code for tokens",
+    dependencies=[
+        Depends(rate_limit("30/minute", scope="oauth_token", key=address_key))
+    ],
+    responses={
+        400: OAUTH_ERROR_RESPONSE,
+        401: {"description": "invalid_client: unknown client_id"},
+        429: {"description": "Rate limit (30 per minute per address)"},
+        503: {"description": "AUTH_CLOCK_NOT_SET: rebooted and the clock is not set"},
+    },
+)
+async def oauth_token(request: Request) -> JSONResponse:
+    """
+    Redeem an authorization code (RFC 6749 section 4.1.3, PKCE S256).
+
+    Send `application/x-www-form-urlencoded` with `grant_type`, `code`,
+    `redirect_uri`, `client_id`, `code_verifier` and optionally one
+    `resource` (one of the audiences the code was issued for; omitted means
+    all of them). Any repeated parameter is `invalid_request`. The code
+    works once; a replay revokes the grant it issued. The access token lasts
+    1 hour. `grant_type=refresh_token` is not supported yet.
+    """
+    form = parse_token_form(request.headers.get("Content-Type"), await request.body())
+    tokens = await exchange_token(
+        request.app.state.db_manager, request.app.state.token_manager, form
+    )
+    return JSONResponse(content=tokens, headers=NO_STORE)

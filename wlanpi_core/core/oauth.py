@@ -6,15 +6,25 @@ Host header.
 """
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import re
 import secrets
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import (
+    SplitResult,
+    parse_qs,
+    parse_qsl,
+    urlencode,
+    urlsplit,
+    urlunsplit,
+)
 
 from fastapi import HTTPException, Request, Response
 from fastapi.exception_handlers import http_exception_handler
@@ -27,7 +37,7 @@ from wlanpi_core.core.auth import AuthClockNotSetError
 from wlanpi_core.core.config import settings
 from wlanpi_core.core.database import DatabaseManager
 from wlanpi_core.core.logging import get_logger
-from wlanpi_core.core.models import OAuthClient, OAuthPendingRequest
+from wlanpi_core.core.models import OAuthClient, OAuthGrant, OAuthPendingRequest
 from wlanpi_core.core.repositories import OAuthRepository
 from wlanpi_core.core.token import BootDeadline, JWTError
 from wlanpi_core.services.pam_service import _account_status
@@ -617,3 +627,188 @@ async def decide(
     if client is not None:
         client.last_used_at = datetime.now(UTC)
     return client_redirect_url(request.redirect_uri, {"code": code}, request.state)
+
+
+# --- Token endpoint (CORE-7) -------------------------------------------------
+
+ACCESS_TOKEN_LIFETIME_S = 3600
+REFRESH_TOKEN_LIFETIME_S = 30 * 24 * 3600
+GRANT_LIFETIME_S = 90 * 24 * 3600
+_PKCE_VERIFIER = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
+FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
+
+
+def parse_token_form(content_type: str | None, body: bytes) -> dict[str, str]:
+    """Parse a form-encoded token request; any repeated parameter is refused.
+
+    python-multipart is not installed, so the body is parsed with parse_qs.
+
+    Raises:
+        OAuthError: invalid_request for another content type, an undecodable
+            body, or a repeated parameter (RFC 6749 section 3.2).
+    """
+    media_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if media_type != FORM_CONTENT_TYPE:
+        raise OAuthError("invalid_request", f"Content-Type must be {FORM_CONTENT_TYPE}")
+    try:
+        parsed = parse_qs(body.decode("utf-8"), keep_blank_values=True)
+    except (UnicodeDecodeError, ValueError):
+        raise OAuthError("invalid_request", "Malformed form body") from None
+    repeated = sorted(name for name, values in parsed.items() if len(values) > 1)
+    if repeated:
+        raise OAuthError("invalid_request", f"Repeated parameter: {repeated[0]}")
+    return {name: values[0] for name, values in parsed.items() if values[0] != ""}
+
+
+def pkce_s256_matches(verifier: str, challenge: str) -> bool:
+    """Return whether verifier hashes to challenge (RFC 7636 S256), in constant time."""
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return hmac.compare_digest(computed, challenge)
+
+
+def _required(form: dict[str, str], name: str) -> str:
+    value = form.get(name)
+    if value is None:
+        raise OAuthError("invalid_request", f"Missing {name}")
+    return value
+
+
+def _expired(deadline: BootDeadline) -> bool:
+    try:
+        return deadline.expired()
+    except JWTError:
+        raise AuthClockNotSetError from None
+
+
+def _token_resources(raw: str | None, granted: list[str]) -> list[str]:
+    """Return the audiences for the token: a subset of the grant's, by default all.
+
+    The MCP resource implies the core audience (with_implied_audiences), so
+    resource=<MCP> gives [core, MCP]. Grants made since the rule exist always
+    hold both whenever they hold MCP.
+    """
+    if raw is None:
+        return with_implied_audiences(list(granted))
+    by_normalized = {normalize_resource(uri): uri for uri in granted}
+    normalized = normalize_resource(raw)
+    if normalized is None or normalized not in by_normalized:
+        raise OAuthError("invalid_target", "resource was not granted")
+    return with_implied_audiences([by_normalized[normalized]])
+
+
+async def _redeem_code(
+    repo: OAuthRepository, form: dict[str, str]
+) -> tuple[OAuthGrant, list[str]]:
+    """Validate an authorization_code request and store its grant.
+
+    Returns the grant and the audiences for the access token.
+    """
+    code_value = _required(form, "code")
+    client_id = _required(form, "client_id")
+    redirect_uri = _required(form, "redirect_uri")
+    verifier = _required(form, "code_verifier")
+    if await repo.get_client(client_id) is None:
+        raise OAuthError("invalid_client", "Unknown client")
+    if not _PKCE_VERIFIER.match(verifier):
+        raise OAuthError("invalid_request", "Malformed code_verifier")
+
+    code = await repo.get_code(code_value)
+    if code is None:
+        raise OAuthError("invalid_grant", "Unknown authorization code")
+    if code.used_at is not None:
+        # RFC 6749 section 4.1.2: a replayed code revokes what it issued.
+        if code.grant_id is not None:
+            await repo.revoke_grant(code.grant_id)
+        log.warning("Authorization code replayed; grant %s revoked", code.grant_id)
+        raise OAuthError("invalid_grant", "Authorization code already used")
+    if _expired(code.deadline):
+        raise OAuthError("invalid_grant", "Authorization code expired")
+    if code.client_id != client_id or code.redirect_uri != redirect_uri:
+        raise OAuthError("invalid_grant", "Code was issued to another client or URI")
+    if not pkce_s256_matches(verifier, code.code_challenge):
+        raise OAuthError("invalid_grant", "PKCE verification failed")
+    resources = _token_resources(form.get("resource"), list(code.resources))
+
+    account = await asyncio.to_thread(_account_status, code.username)
+    if (
+        not account.active
+        or not account.password_fingerprint
+        or account.password_fingerprint != code.password_fingerprint
+    ):
+        raise OAuthError("invalid_grant", "The account can no longer authorize")
+    grant = await repo.add_grant(
+        code.username,
+        client_id,
+        code.scope,
+        list(code.resources),
+        account.password_fingerprint,
+        BootDeadline.after(GRANT_LIFETIME_S),
+    )
+    await repo.mark_code_used(code, grant)
+    return grant, resources
+
+
+async def exchange_token(
+    db_manager: DatabaseManager, token_manager: Any, form: dict[str, str]
+) -> dict[str, Any]:
+    """Handle a token request and return the RFC 6749 section 5.1 response.
+
+    The code is marked used and the grant stored before the access token is
+    minted: TokenManager.create_token takes its own write transaction, which
+    SQLite cannot open while this one is uncommitted.
+
+    Raises:
+        OAuthError: any RFC 6749 section 5.2 error.
+        AuthClockNotSetError: a code checked after reboot before NTP sync.
+    """
+    grant_type = _required(form, "grant_type")
+    if grant_type == "refresh_token":
+        # CORE-8 implements refresh rotation; until then it is unsupported.
+        raise OAuthError("unsupported_grant_type", "refresh_token is not supported yet")
+    if grant_type != "authorization_code":
+        raise OAuthError("unsupported_grant_type", "Unsupported grant_type")
+
+    refresh_token = secrets.token_urlsafe(32)
+    async with db_manager.session() as session:
+        repo = OAuthRepository(session)
+        try:
+            grant, resources = await _redeem_code(repo, form)
+        except OAuthError:
+            # Keep a replay's revocation; nothing else was written.
+            await session.commit()
+            raise
+        await repo.add_refresh_token(
+            refresh_token, grant, BootDeadline.after(REFRESH_TOKEN_LIFETIME_S)
+        )
+        await session.commit()
+        grant_id, username, client_id, scope = (
+            grant.id,
+            grant.username,
+            grant.client_id,
+            grant.scope,
+        )
+
+    access_token = await token_manager.create_token(
+        f"oauth:{client_id}",
+        timedelta(seconds=ACCESS_TOKEN_LIFETIME_S),
+        audience=resources,
+        scope=scope,
+        user=username,
+        client_id=client_id,
+        grant_id=grant_id,
+    )
+    async with db_manager.session() as session:
+        repo = OAuthRepository(session)
+        await repo.link_issued_token(grant_id, access_token)
+        client = await repo.get_client(client_id)
+        if client is not None:
+            client.last_used_at = datetime.now(UTC)
+        await session.commit()
+    return {
+        "access_token": access_token,
+        "token_type": "Bearer",
+        "expires_in": ACCESS_TOKEN_LIFETIME_S,
+        "refresh_token": refresh_token,
+        "scope": scope,
+    }
