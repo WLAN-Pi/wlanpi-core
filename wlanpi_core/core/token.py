@@ -10,9 +10,10 @@ import warnings
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from authlib.deprecate import AuthlibDeprecationWarning
+from cryptography.fernet import Fernet
 from sqlalchemy import Integer, func, select, text, update
 from sqlalchemy import exc as sqlalchemy_exc
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +21,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from wlanpi_core.core.config import settings
 from wlanpi_core.core.logging import get_logger
 from wlanpi_core.core.models import SigningKey, Token
-from wlanpi_core.core.repositories import DeviceRepository, TokenRepository
+from wlanpi_core.core.repositories import (
+    DeviceRepository,
+    TokenRepository,
+    hash_token,
+)
+from wlanpi_core.core.security import (
+    SecurityInitError,
+    open_signing_key,
+    seal_signing_key,
+)
 from wlanpi_core.services import system_service
 
 # ponytail: authlib.jose warns on import; drop with the joserfc migration (#168).
@@ -60,6 +70,50 @@ class JWTError(Exception):
     """Raised on JWT errors."""
 
 
+@dataclass(frozen=True)
+class BootDeadline:
+    """A deadline on the boot clock that falls back to the wall clock after a reboot.
+
+    On the boot that set it, only CLOCK_BOOTTIME counts, so a wall-clock jump
+    neither expires nor extends it. After a reboot the wall clock decides; a
+    wall clock behind the start time (NTP not synced yet) raises
+    ``JWTError(AUTH_CLOCK_NOT_SET)`` rather than extending the deadline, and a
+    clock that jumped forward can only expire it early. ``boot_id`` is None for
+    a deadline with no boot binding (legacy tokens without ``bid``/``bexp``),
+    which always uses the wall clock.
+    """
+
+    boot_id: str | None
+    boottime_deadline: float
+    wall_start: float
+    wall_deadline: float
+
+    @classmethod
+    def after(cls, lifetime_seconds: float) -> "BootDeadline":
+        """Return a deadline lifetime_seconds from now on this boot."""
+        wall_now = current_wall_time()
+        return cls(
+            boot_id=current_boot_id(),
+            boottime_deadline=current_boottime() + lifetime_seconds,
+            wall_start=wall_now,
+            wall_deadline=wall_now + lifetime_seconds,
+        )
+
+    def expired(self) -> bool:
+        """Return whether the deadline has passed.
+
+        Raises:
+            JWTError: ``AUTH_CLOCK_NOT_SET`` after a reboot while the wall
+                clock is more than CLOCK_SKEW_TOLERANCE_SEC behind the start.
+        """
+        if self.boot_id is not None and self.boot_id == current_boot_id():
+            return current_boottime() >= self.boottime_deadline
+        now = current_wall_time()
+        if now + CLOCK_SKEW_TOLERANCE_SEC < self.wall_start:
+            raise JWTError(AUTH_CLOCK_NOT_SET)
+        return now >= self.wall_deadline
+
+
 @dataclass
 class TokenValidationResult:
     """Result of token validation containing validation status and metadata."""
@@ -85,6 +139,37 @@ class TokenValidationResult:
         else:
             if not self.error:
                 raise ValueError("Invalid tokens must have an error message")
+
+    def _claim(self, name: str) -> Any:
+        return (self.payload or {}).get(name)
+
+    @property
+    def audience(self) -> list[str] | None:
+        """Return the aud claim as a list; None for legacy tokens without one."""
+        aud = self._claim("aud")
+        if aud is None:
+            return None
+        return [aud] if isinstance(aud, str) else list(aud)
+
+    @property
+    def scope(self) -> str | None:
+        """Return the OAuth scope claim, if any."""
+        return self._claim("scope")
+
+    @property
+    def user(self) -> str | None:
+        """Return the local account (usr) an OAuth token acts for, if any."""
+        return self._claim("usr")
+
+    @property
+    def client_id(self) -> str | None:
+        """Return the OAuth client id (cid); set only on OAuth tokens."""
+        return self._claim("cid")
+
+    @property
+    def grant_id(self) -> int | None:
+        """Return the OAuth grant id (gid), if any."""
+        return self._claim("gid")
 
     @property
     def exp(self) -> datetime | None:
@@ -123,12 +208,37 @@ class TokenValidationResult:
         }
 
 
+def _new_key_material() -> str:
+    """Return a new random HS256 signing key."""
+    return base64.b64encode(secrets.token_bytes(32)).decode("utf-8")
+
+
 class TokenManager:
     """Manage token issuance, validation, and signing key rotation."""
 
     def __init__(self, app_state: Any) -> None:
         """Keep the application state that holds db_manager."""
         self.app_state = app_state
+
+    def _fernet(self) -> Fernet | None:
+        """Return the SecurityManager's Fernet, or None when app_state has none.
+
+        The app always initializes a SecurityManager before the TokenManager,
+        so keys are encrypted on devices. Only an app_state without a
+        security_manager (unit tests) stores keys unencrypted. A
+        SecurityManager whose key is not loaded raises SecurityInitError
+        rather than falling back to plaintext.
+        """
+        security_manager = getattr(self.app_state, "security_manager", None)
+        if security_manager is None:
+            return None
+        return cast(Fernet, security_manager.fernet)
+
+    def _seal(self, raw_key: str) -> str:
+        return seal_signing_key(raw_key, self._fernet())
+
+    def _open(self, signing_key: SigningKey) -> str:
+        return open_signing_key(signing_key.key, self._fernet())
 
     def _normalize_token(self, token: str | bytes) -> str:
         """Normalize and validate JWT token format."""
@@ -177,9 +287,7 @@ class TokenManager:
         )
         await session.execute(deactivate_keys)
 
-        new_key = SigningKey(
-            key=base64.b64encode(secrets.token_bytes(32)).decode("utf-8"), active=True
-        )
+        new_key = SigningKey(key=self._seal(_new_key_material()), active=True)
         session.add(new_key)
         await session.flush()
 
@@ -205,16 +313,21 @@ class TokenManager:
         return new_key
 
     async def create_token(
-        self, device_id: str, expires_delta: timedelta | None = None
+        self,
+        device_id: str,
+        expires_delta: timedelta | None = None,
+        *,
+        audience: list[str] | None = None,
+        scope: str | None = None,
+        user: str | None = None,
+        client_id: str | None = None,
+        grant_id: int | None = None,
     ) -> str:
-        """Create and store a JWT for device_id; lifetime defaults to ACCESS_TOKEN_EXPIRE_DAYS."""
-        lifetime = expires_delta or timedelta(days=settings.ACCESS_TOKEN_EXPIRE_DAYS)
-        lifetime_seconds = lifetime.total_seconds()
-        wall_now = current_wall_time()
-        expires = datetime.fromtimestamp(wall_now + lifetime_seconds, UTC)
-        boot_id = current_boot_id()
-        boot_expires = current_boottime() + lifetime_seconds
+        """Create and store a JWT for device_id; lifetime defaults to ACCESS_TOKEN_EXPIRE_DAYS.
 
+        The OAuth arguments add the aud, scope, usr, cid and gid claims. Left
+        unset, the token carries none of them, exactly as before OAuth.
+        """
         max_retries = 3
         retry_count = 0
 
@@ -224,36 +337,16 @@ class TokenManager:
                     async with session.begin():
                         # Serialize active-key selection with key rotation.
                         await session.execute(text("BEGIN IMMEDIATE"))
-                        device_repo = DeviceRepository(session)
-                        await device_repo.get_or_create_device(device_id)
-                        signing_key = await self._get_or_create_signing_key(session)
-
-                        claims = {
-                            "sub": system_service.get_hostname(),
-                            "iss": "wlanpi-core",
-                            "did": device_id,
-                            "exp": int(expires.timestamp()),
-                            "iat": int(wall_now),
-                            "kid": str(signing_key.id),
-                            "jti": secrets.token_hex(16),
-                            "bid": boot_id,
-                            "bexp": boot_expires,
-                        }
-
-                        jwt_token = jwt.encode(
-                            header={"alg": "HS256", "kid": str(signing_key.id)},
-                            payload=claims,
-                            key=signing_key.key,
-                        ).decode("utf-8")
-
-                        token_model = Token(
-                            token=jwt_token,
-                            device_id=device_id,
-                            key_id=signing_key.id,
-                            expires_at=expires,
+                        jwt_token, _ = await self.mint_token(
+                            session,
+                            device_id,
+                            expires_delta,
+                            audience=audience,
+                            scope=scope,
+                            user=user,
+                            client_id=client_id,
+                            grant_id=grant_id,
                         )
-                        session.add(token_model)
-
                     return jwt_token
 
                 except sqlalchemy_exc.IntegrityError as e:
@@ -285,6 +378,68 @@ class TokenManager:
 
         raise RuntimeError("Token creation retry loop exited unexpectedly")
 
+    async def mint_token(
+        self,
+        session: AsyncSession,
+        device_id: str,
+        expires_delta: timedelta | None = None,
+        *,
+        audience: list[str] | None = None,
+        scope: str | None = None,
+        user: str | None = None,
+        client_id: str | None = None,
+        grant_id: int | None = None,
+    ) -> tuple[str, Token]:
+        """Sign a JWT and add its tokens row inside the caller's write transaction.
+
+        The caller must already hold the write lock (BEGIN IMMEDIATE), which
+        serializes signing-key selection with key rotation. OAuth uses this
+        to store a token together with the grant rows it belongs to.
+        """
+        oauth_claims = {
+            name: value
+            for name, value in (
+                ("aud", audience),
+                ("scope", scope),
+                ("usr", user),
+                ("cid", client_id),
+                ("gid", grant_id),
+            )
+            if value is not None
+        }
+        lifetime = expires_delta or timedelta(days=settings.ACCESS_TOKEN_EXPIRE_DAYS)
+        deadline = BootDeadline.after(lifetime.total_seconds())
+        expires = datetime.fromtimestamp(deadline.wall_deadline, UTC)
+
+        await DeviceRepository(session).get_or_create_device(device_id)
+        signing_key = await self._get_or_create_signing_key(session)
+        claims = {
+            "sub": system_service.get_hostname(),
+            "iss": "wlanpi-core",
+            "did": device_id,
+            "exp": int(expires.timestamp()),
+            "iat": int(deadline.wall_start),
+            "kid": str(signing_key.id),
+            "jti": secrets.token_hex(16),
+            "bid": deadline.boot_id,
+            "bexp": deadline.boottime_deadline,
+            **oauth_claims,
+        }
+        jwt_token = jwt.encode(
+            header={"alg": "HS256", "kid": str(signing_key.id)},
+            payload=claims,
+            key=self._open(signing_key),
+        ).decode("utf-8")
+        token_model = Token(
+            token_hash=hash_token(jwt_token),
+            device_id=device_id,
+            key_id=signing_key.id,
+            expires_at=expires,
+        )
+        session.add(token_model)
+        await session.flush()
+        return jwt_token, token_model
+
     @staticmethod
     def _numeric_claim(payload: dict[str, Any], name: str) -> int | float:
         value = payload.get(name)
@@ -296,6 +451,24 @@ class TokenManager:
         except OverflowError as exc:
             raise JWTError(f"Invalid {name} claim") from exc
         return value
+
+    @staticmethod
+    def _validate_audience(payload: dict[str, Any]) -> None:
+        """Require the core audience in aud when a token has one.
+
+        Legacy tokens carry no aud and are accepted. Every token path calls
+        verify_token, so the REST API and the capture WebSocket both enforce it.
+        """
+        if "aud" not in payload:
+            return
+        aud = payload["aud"]
+        audiences = [aud] if isinstance(aud, str) else aud
+        if not isinstance(audiences, list) or not all(
+            isinstance(item, str) for item in audiences
+        ):
+            raise JWTError("Invalid aud claim")
+        if settings.OAUTH_CORE_AUDIENCE not in audiences:
+            raise JWTError("Invalid audience")
 
     @classmethod
     def _validate_lifetime(cls, payload: Any) -> None:
@@ -309,6 +482,8 @@ class TokenManager:
         if has_bid != has_bexp:
             raise JWTError("Invalid boot lifetime claims")
 
+        bid = None
+        bexp: int | float = 0
         if has_bid:
             bid = payload["bid"]
             if not isinstance(bid, str) or not bid:
@@ -316,24 +491,12 @@ class TokenManager:
             bexp = cls._numeric_claim(payload, "bexp")
             if bexp < 0:
                 raise JWTError("Invalid bexp claim")
-            if bid == current_boot_id():
-                if current_boottime() >= bexp:
-                    raise JWTError("Token expired")
-                return
 
-        now = current_wall_time()
-        if now + CLOCK_SKEW_TOLERANCE_SEC < iat:
-            raise JWTError(AUTH_CLOCK_NOT_SET)
-        payload.validate_iat(now, leeway=CLOCK_SKEW_TOLERANCE_SEC)
-        payload.validate_exp(now, leeway=0)
-        if now >= exp:
+        if BootDeadline(bid, bexp, iat, exp).expired():
             raise JWTError("Token expired")
 
     async def verify_token(self, token: str) -> TokenValidationResult:
         """Verify JWT token and return validation result."""
-        masked_token = token[:20] + "..." + token[-20:] if len(token) > 40 else token
-        log.debug("Verifying token: %s", masked_token)
-
         try:
             normalized_token = self._normalize_token(token)
         except JWTError as exc:
@@ -357,7 +520,7 @@ class TokenManager:
                 )
 
             try:
-                payload = jwt.decode(normalized_token, signing_key.key)
+                payload = jwt.decode(normalized_token, self._open(signing_key))
                 for claim in ("sub", "iss", "did", "kid", "jti", "iat", "exp"):
                     if claim not in payload:
                         raise JWTError(f"Missing required claim: {claim}")
@@ -367,8 +530,9 @@ class TokenManager:
                     raise JWTError("Invalid device ID")
                 if str(payload["kid"]) != str(token_model.key_id):
                     raise JWTError("Invalid signing key claim")
+                self._validate_audience(payload)
                 self._validate_lifetime(payload)
-            except (JoseError, JWTError) as exc:
+            except (JoseError, JWTError, SecurityInitError) as exc:
                 return TokenValidationResult(is_valid=False, error=str(exc))
 
             return TokenValidationResult(
@@ -446,10 +610,8 @@ class TokenManager:
                 )
                 await session.execute(deactivate_keys)
 
-                new_key = SigningKey(
-                    key=base64.b64encode(secrets.token_bytes(32)).decode("utf-8"),
-                    active=True,
-                )
+                raw_key = _new_key_material()
+                new_key = SigningKey(key=self._seal(raw_key), active=True)
 
                 session.add(new_key)
                 await session.flush()
@@ -474,7 +636,7 @@ class TokenManager:
                         "new_key_id": new_key.id,
                     },
                 )
-                return new_key.id, new_key.key
+                return new_key.id, raw_key
             except Exception as e:
                 await session.rollback()
                 log.exception(

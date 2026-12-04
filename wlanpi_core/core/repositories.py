@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -16,10 +17,24 @@ from wlanpi_core.core.models import (
     APIDeviceActivity,
     APIDeviceActivityRecent,
     APIDeviceStats,
+    OAuthAccessToken,
+    OAuthAuthorizationCode,
+    OAuthClient,
+    OAuthGrant,
+    OAuthPendingRequest,
+    OAuthRefreshToken,
     Token,
 )
 
+if TYPE_CHECKING:
+    from wlanpi_core.core.token import BootDeadline
+
 log = get_logger(__name__)
+
+
+def hash_token(token_value: str) -> str:
+    """Return the sha256 hex digest stored in place of a token."""
+    return hashlib.sha256(token_value.encode("utf-8")).hexdigest()
 
 
 class TokenRepository(BaseRepository):
@@ -29,11 +44,11 @@ class TokenRepository(BaseRepository):
         super().__init__(session)
 
     async def get_token_by_value(self, token_value: str) -> Token | None:
-        """Return the token row matching token_value, with its signing key, or None."""
+        """Return the token row for token_value (looked up by hash), or None."""
         query = (
             select(Token)
             .options(selectinload(Token.signing_key))
-            .where(Token.token == token_value)
+            .where(Token.token_hash == hash_token(token_value))
         )
         result = await self._session.execute(query)
         return result.scalar_one_or_none()
@@ -301,3 +316,342 @@ class StatsRepository(BaseRepository):
             }
             for token, stats in rows
         ]
+
+
+def oauth_secret_hash(secret: str) -> str:
+    """Return the sha256 hex digest stored in place of an OAuth secret."""
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+class OAuthRepository(BaseRepository):
+    """OAuth clients, pending requests, codes, grants and refresh tokens.
+
+    Request ids, codes and refresh tokens are bearer secrets: methods take the
+    plaintext and store and look up only its sha256. Rows carry a BootDeadline
+    (``row.deadline``); callers decide what an expired row means.
+    """
+
+    async def get_client(self, client_id: str) -> OAuthClient | None:
+        """Return the client with client_id, or None."""
+        return await self._session.get(OAuthClient, client_id)
+
+    async def add_client(
+        self,
+        client_id: str,
+        redirect_uris: list[str],
+        client_name: str | None = None,
+        dynamic: bool = True,
+    ) -> OAuthClient:
+        """Store a new client."""
+        return await self.add(
+            OAuthClient(
+                client_id=client_id,
+                client_name=client_name,
+                redirect_uris=redirect_uris,
+                dynamic=dynamic,
+            )
+        )
+
+    async def count_dynamic_clients(self) -> int:
+        """Return how many clients were registered through DCR."""
+        query = select(func.count()).where(OAuthClient.dynamic.is_(True))
+        return int((await self._session.execute(query)).scalar_one())
+
+    @staticmethod
+    def _idle_dynamic_clients() -> Select[OAuthClient]:
+        """DCR clients with no unrevoked grant (expired-but-unrevoked counts as live)."""
+        live = select(OAuthGrant.client_id).where(OAuthGrant.revoked.is_(False))
+        return select(OAuthClient).where(
+            OAuthClient.dynamic.is_(True), OAuthClient.client_id.not_in(live)
+        )
+
+    async def idle_dynamic_clients(self, unused_since: datetime) -> list[OAuthClient]:
+        """Return idle DCR clients last used (or created) before unused_since."""
+        query = self._idle_dynamic_clients().where(
+            func.coalesce(OAuthClient.last_used_at, OAuthClient.created_at)
+            < unused_since
+        )
+        return list((await self._session.execute(query)).scalars())
+
+    async def pending_requests_and_codes(
+        self, client_id: str
+    ) -> list[OAuthPendingRequest | OAuthAuthorizationCode]:
+        """Return every pending request and code of client_id."""
+        pending = select(OAuthPendingRequest).where(
+            OAuthPendingRequest.client_id == client_id
+        )
+        codes = select(OAuthAuthorizationCode).where(
+            OAuthAuthorizationCode.client_id == client_id
+        )
+        rows: list[OAuthPendingRequest | OAuthAuthorizationCode] = []
+        rows.extend((await self._session.execute(pending)).scalars())
+        rows.extend((await self._session.execute(codes)).scalars())
+        return rows
+
+    async def all_pending_requests(self) -> list[OAuthPendingRequest]:
+        """Return every pending request."""
+        return list(
+            (await self._session.execute(select(OAuthPendingRequest))).scalars()
+        )
+
+    async def all_codes(self) -> list[OAuthAuthorizationCode]:
+        """Return every authorization code."""
+        query = select(OAuthAuthorizationCode)
+        return list((await self._session.execute(query)).scalars())
+
+    async def all_refresh_tokens(self) -> list[OAuthRefreshToken]:
+        """Return every refresh token row."""
+        return list((await self._session.execute(select(OAuthRefreshToken))).scalars())
+
+    async def least_recently_used_idle_client(self) -> OAuthClient | None:
+        """Return the DCR client used longest ago with no unrevoked grant.
+
+        An expired but unrevoked grant still counts as live, so this never
+        needs the clock; cleanup (CORE-8) revokes expired grants.
+        """
+        query = (
+            self._idle_dynamic_clients()
+            .order_by(
+                func.coalesce(OAuthClient.last_used_at, OAuthClient.created_at),
+                OAuthClient.created_at,
+            )
+            .limit(1)
+        )
+        return (await self._session.execute(query)).scalar_one_or_none()
+
+    async def delete_client(self, client: OAuthClient) -> None:
+        """Delete a client and every row that refers to it.
+
+        SQLite does not enforce the foreign keys, so children go explicitly.
+        """
+        grants = select(OAuthGrant.id).where(OAuthGrant.client_id == client.client_id)
+        for statement in (
+            delete(OAuthRefreshToken).where(OAuthRefreshToken.grant_id.in_(grants)),
+            delete(OAuthAccessToken).where(OAuthAccessToken.grant_id.in_(grants)),
+            delete(OAuthAuthorizationCode).where(
+                OAuthAuthorizationCode.client_id == client.client_id
+            ),
+            delete(OAuthPendingRequest).where(
+                OAuthPendingRequest.client_id == client.client_id
+            ),
+            delete(OAuthGrant).where(OAuthGrant.client_id == client.client_id),
+        ):
+            await self._session.execute(statement)
+        await self.delete(client)
+
+    async def add_pending_request(
+        self,
+        request_id: str,
+        client_id: str,
+        redirect_uri: str,
+        state: str | None,
+        code_challenge: str,
+        scope: str,
+        resources: list[str],
+        deadline: BootDeadline,
+    ) -> OAuthPendingRequest:
+        """Store a validated authorize request under the hash of request_id."""
+        row = OAuthPendingRequest(
+            request_hash=oauth_secret_hash(request_id),
+            client_id=client_id,
+            redirect_uri=redirect_uri,
+            state=state,
+            code_challenge=code_challenge,
+            scope=scope,
+            resources=resources,
+        )
+        row.set_deadline(deadline)
+        return await self.add(row)
+
+    async def get_pending_request(self, request_id: str) -> OAuthPendingRequest | None:
+        """Return the pending request for request_id, or None."""
+        return await self._session.get(
+            OAuthPendingRequest, oauth_secret_hash(request_id)
+        )
+
+    async def take_pending_request(self, request_id: str) -> OAuthPendingRequest | None:
+        """Delete the pending request and return its row, so it works once.
+
+        The DELETE is the decision: SQLite serializes writes, so two
+        submissions for one request id cannot both consume it (a
+        get-then-delete could race and issue two codes). Take happens
+        first in its transaction; on a deferred transaction SQLite
+        upgrades in place and a concurrent upgrade fails loudly with
+        "database is locked" rather than double-consuming.
+        """
+        result = await self._session.execute(
+            delete(OAuthPendingRequest)
+            .where(OAuthPendingRequest.request_hash == oauth_secret_hash(request_id))
+            .returning(OAuthPendingRequest)
+        )
+        return result.scalars().first()
+
+    async def add_code(
+        self,
+        code: str,
+        request: OAuthPendingRequest,
+        username: str,
+        password_fingerprint: str,
+        deadline: BootDeadline,
+    ) -> OAuthAuthorizationCode:
+        """Store an authorization code for an approved request, by hash only."""
+        row = OAuthAuthorizationCode(
+            code_hash=oauth_secret_hash(code),
+            client_id=request.client_id,
+            redirect_uri=request.redirect_uri,
+            code_challenge=request.code_challenge,
+            scope=request.scope,
+            resources=list(request.resources),
+            username=username,
+            password_fingerprint=password_fingerprint,
+        )
+        row.set_deadline(deadline)
+        return await self.add(row)
+
+    async def get_code(self, code: str) -> OAuthAuthorizationCode | None:
+        """Return the code row for code, used or not, or None."""
+        return await self._session.get(OAuthAuthorizationCode, oauth_secret_hash(code))
+
+    async def mark_code_used(
+        self, code: OAuthAuthorizationCode, grant: OAuthGrant
+    ) -> None:
+        """Record that code was redeemed for grant; a later replay finds used_at set."""
+        code.used_at = datetime.now(UTC)
+        code.grant_id = grant.id
+        await self._session.flush()
+
+    async def add_grant(
+        self,
+        username: str,
+        client_id: str,
+        scope: str,
+        resources: list[str],
+        password_fingerprint: str,
+        deadline: BootDeadline,
+    ) -> OAuthGrant:
+        """Store a grant; deadline is its absolute lifetime."""
+        row = OAuthGrant(
+            username=username,
+            client_id=client_id,
+            scope=scope,
+            resources=resources,
+            password_fingerprint=password_fingerprint,
+        )
+        row.set_deadline(deadline)
+        return await self.add(row)
+
+    async def get_grant(self, grant_id: int) -> OAuthGrant | None:
+        """Return the grant with grant_id, or None."""
+        return await self._session.get(OAuthGrant, grant_id)
+
+    async def revoke_grant(self, grant_id: int) -> None:
+        """Revoke a grant and every access token issued under it.
+
+        Its refresh tokens stop working because their grant is revoked.
+        """
+        await self._session.execute(
+            update(OAuthGrant).where(OAuthGrant.id == grant_id).values(revoked=True)
+        )
+        token_ids = select(OAuthAccessToken.token_id).where(
+            OAuthAccessToken.grant_id == grant_id
+        )
+        await self._session.execute(
+            update(Token).where(Token.id.in_(token_ids)).values(revoked=True)
+        )
+        # Retire the family's refresh tokens so a later use counts as reuse.
+        await self._session.execute(
+            update(OAuthRefreshToken)
+            .where(
+                OAuthRefreshToken.grant_id == grant_id,
+                OAuthRefreshToken.rotated_at.is_(None),
+            )
+            .values(rotated_at=datetime.now(UTC))
+        )
+        await self._session.flush()
+
+    async def revoke_user_grants(self, username: str) -> int:
+        """Revoke every unrevoked grant of username; return how many."""
+        query = select(OAuthGrant.id).where(
+            OAuthGrant.username == username, OAuthGrant.revoked.is_(False)
+        )
+        grant_ids = list((await self._session.execute(query)).scalars())
+        for grant_id in grant_ids:
+            await self.revoke_grant(grant_id)
+        return len(grant_ids)
+
+    async def user_grants(
+        self, username: str
+    ) -> list[tuple[OAuthGrant, OAuthClient | None, datetime | None]]:
+        """Return username's grants, newest first, with client and last token issue.
+
+        The last issue time is the newest access token minted under the
+        grant (login or refresh), which is when the client last used it.
+        """
+        last_issued = (
+            select(
+                OAuthAccessToken.grant_id,
+                func.max(Token.created_at).label("last_used"),
+            )
+            .join(Token, Token.id == OAuthAccessToken.token_id)
+            .group_by(OAuthAccessToken.grant_id)
+            .subquery()
+        )
+        query = (
+            select(OAuthGrant, OAuthClient, last_issued.c.last_used)
+            .outerjoin(OAuthClient, OAuthClient.client_id == OAuthGrant.client_id)
+            .outerjoin(last_issued, last_issued.c.grant_id == OAuthGrant.id)
+            .where(OAuthGrant.username == username)
+            .order_by(OAuthGrant.created_at.desc(), OAuthGrant.id.desc())
+        )
+        rows = (await self._session.execute(query)).all()
+        return [(row[0], row[1], row[2]) for row in rows]
+
+    async def get_access_token_link(
+        self, token_value: str
+    ) -> tuple[Token, OAuthGrant] | None:
+        """Return the tokens row and grant of an OAuth access token, or None."""
+        query = (
+            select(Token, OAuthGrant)
+            .join(OAuthAccessToken, OAuthAccessToken.token_id == Token.id)
+            .join(OAuthGrant, OAuthGrant.id == OAuthAccessToken.grant_id)
+            .where(Token.token_hash == hash_token(token_value))
+        )
+        row = (await self._session.execute(query)).first()
+        return None if row is None else (row[0], row[1])
+
+    async def link_access_token(self, grant: OAuthGrant, token: Token) -> None:
+        """Record that token (a tokens row) was issued under grant."""
+        await self.add(OAuthAccessToken(token_id=token.id, grant_id=grant.id))
+
+    async def link_issued_token(self, grant_id: int, token_value: str) -> None:
+        """Link the tokens row holding token_value to grant_id, for revocation."""
+        token = await TokenRepository(self._session).get_token_by_value(token_value)
+        if token is None:
+            raise LookupError("Issued access token was not stored")
+        await self.add(OAuthAccessToken(token_id=token.id, grant_id=grant_id))
+
+    async def add_refresh_token(
+        self, token: str, grant: OAuthGrant, deadline: BootDeadline
+    ) -> OAuthRefreshToken:
+        """Store a refresh token for grant, by hash only; deadline is sliding."""
+        row = OAuthRefreshToken(token_hash=oauth_secret_hash(token), grant_id=grant.id)
+        row.set_deadline(deadline)
+        return await self.add(row)
+
+    async def get_refresh_token(self, token: str) -> OAuthRefreshToken | None:
+        """Return the refresh token row for token, rotated or not, or None."""
+        return await self._session.get(OAuthRefreshToken, oauth_secret_hash(token))
+
+    async def rotate_refresh_token(
+        self, old: OAuthRefreshToken, new_token: str, deadline: BootDeadline
+    ) -> OAuthRefreshToken:
+        """Mark old as rotated and store new_token for the same grant.
+
+        A later lookup of old finds rotated_at set, which is reuse.
+        """
+        old.rotated_at = datetime.now(UTC)
+        row = OAuthRefreshToken(
+            token_hash=oauth_secret_hash(new_token), grant_id=old.grant_id
+        )
+        row.set_deadline(deadline)
+        return await self.add(row)

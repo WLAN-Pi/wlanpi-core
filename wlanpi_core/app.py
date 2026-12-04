@@ -2,27 +2,25 @@
 
 import asyncio
 import grp
-import ipaddress
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
-from slowapi.middleware import SlowAPIMiddleware
-from slowapi.util import get_remote_address
 from sqlalchemy import text
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
 from wlanpi_core.__version__ import __license__, __license_url__, __version__
 from wlanpi_core.api.api_v1.api import api_router
+from wlanpi_core.api.oauth_api import router as oauth_router
+from wlanpi_core.api.oauth_internal_api import router as oauth_internal_router
 from wlanpi_core.constants import (
     CONFIG_DIR,
     CREATE_MONITOR_PAIRS_DEFAULT,
@@ -46,6 +44,12 @@ from wlanpi_core.core.config import (
 from wlanpi_core.core.database import DatabaseError, DatabaseManager
 from wlanpi_core.core.logging import configure_logging, get_logger
 from wlanpi_core.core.middleware import ActivityMiddleware
+from wlanpi_core.core.oauth import (
+    cleanup_expired,
+    ensure_first_party_clients,
+    oauth_http_exception_handler,
+)
+from wlanpi_core.core.rate_limit import API_LIMIT, new_rate_limiter, rate_limit
 from wlanpi_core.core.security import SecurityInitError, SecurityManager
 from wlanpi_core.core.system import SystemManager
 from wlanpi_core.core.token import AUTH_CLOCK_NOT_SET, TokenManager
@@ -69,21 +73,18 @@ async def auth_clock_not_set_handler(request: Request, exc: Exception) -> JSONRe
     )
 
 
-def rate_limit_key(request: Request) -> str:
-    """Return the client address a request's rate limit counts against.
-
-    gunicorn listens on a unix socket behind nginx, so requests carry no peer
-    address and every caller would share one budget. nginx sets X-Real-IP from
-    the connection, replacing any value the client sent.
-    """
-    peer = get_remote_address(request)
-    try:
-        behind_nginx = ipaddress.ip_address(peer).is_loopback
-    except ValueError:
-        behind_nginx = False
-    if not behind_nginx:
-        return peer
-    return request.headers.get("X-Real-IP") or peer
+# Tables the health check requires; a missing one makes it recreate the database.
+CRITICAL_TABLES = [
+    "signing_keys",
+    "tokens",
+    "devices",
+    "oauth_clients",
+    "oauth_pending_requests",
+    "oauth_authorization_codes",
+    "oauth_grants",
+    "oauth_refresh_tokens",
+    "oauth_access_tokens",
+]
 
 
 class ApplicationHealthManager:
@@ -117,10 +118,24 @@ class ApplicationHealthManager:
             try:
                 await asyncio.sleep(self.health_check_interval)
                 await self._check_application_health()
+                await self._cleanup_oauth()
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 self.log.error(f"Health check failed: {e}")
+
+    async def _cleanup_oauth(self) -> None:
+        """Delete expired OAuth rows and idle DCR clients (plan 1.5)."""
+        db_manager = getattr(self.app.state, "db_manager", None)
+        if db_manager is None:
+            return
+        try:
+            counts = await cleanup_expired(db_manager)
+        except Exception as e:
+            self.log.error(f"OAuth cleanup failed: {e}")
+            return
+        if any(counts.values()):
+            self.log.info(f"OAuth cleanup removed {counts}")
 
     async def _check_application_health(self) -> None:
         """Check health of all application components."""
@@ -142,7 +157,7 @@ class ApplicationHealthManager:
                 try:
                     async with self.app.state.db_manager.session() as session:
                         try:
-                            critical_tables = ["signing_keys", "tokens", "devices"]
+                            critical_tables = CRITICAL_TABLES
                             missing_tables = []
                             for table in critical_tables:
                                 result = await session.execute(
@@ -578,7 +593,15 @@ class InitializationManager:
             self.log.error(f"Token manager initialization failed: {e}")
             return False
         await self._revoke_pam_client_tokens()
+        await self._preseed_oauth_clients()
         return True
+
+    async def _preseed_oauth_clients(self) -> None:
+        """Create the first-party OAuth clients; failure only limits OAuth."""
+        try:
+            await ensure_first_party_clients(self.app.state.db_manager)
+        except Exception as e:
+            self.log.warning(f"Could not preseed OAuth clients: {e}")
 
     async def _revoke_pam_client_tokens(self) -> None:
         """Revoke the WebUI's PAM tokens so only fresh getjwt (HMAC) ones work.
@@ -732,6 +755,13 @@ def create_app(debug: bool = False) -> FastAPI:
 
     app.add_exception_handler(AuthClockNotSetError, auth_clock_not_set_handler)
 
+    @app.exception_handler(StarletteHTTPException)
+    async def oauth_http_error_handler(
+        request: Request, exc: StarletteHTTPException
+    ) -> Response:
+        """Unknown paths under /oauth/ answer in RFC 6749 form, not FastAPI's."""
+        return await oauth_http_exception_handler(request, exc)
+
     @app.exception_handler(RequestValidationError)
     async def request_validation_handler(
         request: Request, exc: RequestValidationError
@@ -754,16 +784,14 @@ def create_app(debug: bool = False) -> FastAPI:
             status_code=503, content={"detail": "Security system unavailable"}
         )
 
-    limiter = Limiter(key_func=rate_limit_key, default_limits=["90/minute"])
-    app.state.limiter = limiter
-    app.add_exception_handler(
-        RateLimitExceeded,
-        _rate_limit_exceeded_handler,  # type: ignore[arg-type]
-    )
-    app.add_middleware(SlowAPIMiddleware)
+    app.state.rate_limiter = new_rate_limiter()
     app.add_middleware(ActivityMiddleware)
 
-    app.include_router(api_router, prefix=settings.API_V1_STR)
+    app.include_router(
+        api_router,
+        prefix=settings.API_V1_STR,
+        dependencies=[Depends(rate_limit(API_LIMIT, scope="api_v1"))],
+    )
     app.state.endpoints = [
         {
             "path": route.path,
@@ -774,6 +802,11 @@ def create_app(debug: bool = False) -> FastAPI:
         if isinstance(route, APIRoute)
     ]
 
+    # Outside api_router: the WebUI's calls get their own budget, not 90/minute.
+    app.include_router(
+        oauth_internal_router, prefix=f"{settings.API_V1_STR}/oauth/internal"
+    )
+    app.include_router(oauth_router)
     app.include_router(views_router)
 
     app.mount(

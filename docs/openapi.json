@@ -12,7 +12,7 @@
           "authentication"
         ],
         "summary": "Issue JWT bearer token",
-        "description": "Issue a JWT for remote clients.\n\n**Authentication for this call:** localhost HMAC (`X-Request-Signature`) from\non-device services. Remote HTTP clients already holding a Bearer token may also\ncall this to rotate. Pure remote bootstrap requires a device-local pairing step\n(UI proxy) \u2014 see `docs/API-INTEGRATION-GUIDE.md` \u00a71.\n\nThe `wlanpi-webui` device id is reserved: only localhost HMAC callers can\nmint it (403 otherwise). A bearer can mint a token only for its own\ndevice id. Any other device id returns 403, and the bearer used for the\ncall stays valid until it expires.\n\nSend the returned `access_token` as `Authorization: Bearer <token>` on all\nsubsequent API calls until expiry (default 7 days) or `DELETE /auth/token`.",
+        "description": "Issue a JWT for remote clients.\n\n**Authentication for this call:** localhost HMAC (`X-Request-Signature`) from\non-device services. Remote HTTP clients already holding a Bearer token may also\ncall this to rotate. Pure remote bootstrap requires a device-local pairing step\n(UI proxy) \u2014 see `docs/API-INTEGRATION-GUIDE.md` \u00a71.\n\nThe `wlanpi-webui` device id is reserved: only localhost HMAC callers can\nmint it (403 otherwise). A bearer can mint a token only for its own\ndevice id. Any other device id returns 403, and the bearer used for the\ncall stays valid until it expires. An OAuth access token cannot call this\nendpoint (403); use the OAuth refresh flow instead.\n\nSend the returned `access_token` as `Authorization: Bearer <token>` on all\nsubsequent API calls until expiry (default 7 days) or `DELETE /auth/token`.",
         "operationId": "generate_token_api_v1_auth_token_post",
         "requestBody": {
           "content": {
@@ -46,7 +46,7 @@
             }
           },
           "403": {
-            "description": "device_id is reserved for on-device use, or does not match the bearer token"
+            "description": "device_id is reserved for on-device use, or does not match the bearer token, or the bearer is an OAuth access token"
           },
           "412": {
             "description": "device_id missing from request body"
@@ -127,6 +127,43 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/whoami": {
+      "get": {
+        "tags": [
+          "authentication"
+        ],
+        "summary": "Describe the current bearer token",
+        "description": "Return the identity and limits of the presented bearer token.\n\nThe token is validated exactly as on any other route, so a revoked,\nexpired, or wrong-audience token gets 401. The response echoes claims\nonly, never the token. `usr`, `cid` and `scope` are set on OAuth access\ntokens; `aud` is null for legacy tokens. wlanpi-mcp calls this to check a\ntoken before it dispatches a request.",
+        "operationId": "whoami_api_v1_auth_whoami_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhoamiResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Bearer token / HMAC signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
                 }
               }
             }
@@ -4076,6 +4113,439 @@
         ]
       }
     },
+    "/api/v1/oauth/internal/authorize": {
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Validate an authorize request and hold it for consent",
+        "description": "Validate the /oauth/authorize query parameters, posted as JSON.\n\nUnknown parameters are ignored. Errors follow RFC 6749 section 4.1.2.1:\nan unknown client or redirect URI gives `redirectable: false` (show an\nerror page); any later error gives `redirectable: true` and a\n`redirect_url` carrying `error` and `state`. On success the request is\nstored for 10 minutes on this boot under the returned `request_id`.",
+        "operationId": "internal_authorize_api_v1_oauth_internal_authorize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorizeParams"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingAuthorization"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not localhost, or not the WebUI's token"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/oauth/internal/requests/{request_id}": {
+      "get": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Show a pending authorize request for consent",
+        "description": "Return the consent details of a pending request that has not expired.",
+        "operationId": "internal_pending_request_api_v1_oauth_internal_requests__request_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsentView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Not localhost, or not the WebUI's token"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/oauth/internal/requests/{request_id}/decision": {
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Record the user's consent decision",
+        "description": "Approve or deny a pending request; the request id works once.\n\nBoth answers are a `redirect_url` on the client's redirect URI: approval\ncarries `code` (valid 60 seconds on this boot) and denial carries\n`error=access_denied`. Approval for an account that is missing, not in\nsudo, locked or expired is answered as a denial.",
+        "operationId": "internal_decision_api_v1_oauth_internal_requests__request_id__decision_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Not localhost, or not the WebUI's token"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/oauth/internal/grants": {
+      "get": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "List a user's connected apps",
+        "description": "Return the grants of `username` only, newest first, revoked ones included.\n\n`last_used` is when an access token was last issued under the grant\n(sign-in or refresh); `null` if none was.",
+        "operationId": "internal_list_grants_api_v1_oauth_internal_grants_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "username",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "title": "Username"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Not localhost, or not the WebUI's token"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/oauth/internal/grants/{grant_id}": {
+      "delete": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Revoke one of a user's connected apps",
+        "description": "Revoke a grant of `username` with its access and refresh tokens.\n\nIdempotent: a grant that is already revoked answers 204 again. A grant\nthat does not exist, or belongs to another user, answers 404, so one\nuser cannot revoke or probe another's grants.",
+        "operationId": "internal_revoke_grant_api_v1_oauth_internal_grants__grant_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "grant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Grant Id"
+            }
+          },
+          {
+            "name": "username",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "title": "Username"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Not localhost, or not the WebUI's token"
+          },
+          "404": {
+            "description": "No such grant for this username"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/.well-known/oauth-authorization-server": {
+      "get": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "OAuth authorization server metadata",
+        "description": "Return RFC 8414 authorization server metadata.\n\nEvery endpoint URL is built from the configured issuer (`OAUTH_ISSUER`),\nnever from the request's Host header. `registration_endpoint` is present\nonly while dynamic client registration is enabled.",
+        "operationId": "oauth_metadata__well_known_oauth_authorization_server_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Oauth Metadata  Well Known Oauth Authorization Server Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth/register": {
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Register an OAuth public client (RFC 7591)",
+        "description": "Register a public OAuth client and return its `client_id`.\n\nSend a JSON object with `redirect_uris` and optionally `client_name`,\n`grant_types`, `response_types`, `token_endpoint_auth_method` (`none`\nonly) and `scope` (`wlanpi` only). Redirect URIs must be `http` on\n`127.0.0.1`, `[::1]` or `localhost`, any port; `https` is accepted only\nfor origins in `OAUTH_DCR_HTTPS_REDIRECT_ALLOWLIST`. At 256 registered\nclients the least recently used client with no live grant is removed;\nwhen there is none the answer is 429.",
+        "operationId": "oauth_register_oauth_register_post",
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "RFC 6749 error: `{\"error\": \"...\", \"error_description\": \"...\"}`"
+          },
+          "404": {
+            "description": "Dynamic client registration is disabled"
+          },
+          "429": {
+            "description": "Rate limit (10 per hour per address) or client cap reached"
+          }
+        }
+      }
+    },
+    "/oauth/token": {
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Exchange an authorization code or refresh token for tokens",
+        "description": "Redeem an authorization code (RFC 6749 section 4.1.3, PKCE S256).\n\nSend `application/x-www-form-urlencoded` with `grant_type`, `code`,\n`redirect_uri`, `client_id`, `code_verifier` and optionally one\n`resource` (one of the audiences the code was issued for; omitted means\nall of them). Any repeated parameter is `invalid_request`. The code\nworks once; a replay revokes the grant it issued. The access token lasts\n1 hour.\n\n`grant_type=refresh_token` with `refresh_token` and `client_id` (and an\noptional `resource` or `scope` within the grant) rotates the refresh\ntoken. Presenting a rotated refresh token again revokes the whole grant.\nThe grant is also revoked when the account is no longer an active sudo\nuser or its password changed since consent.",
+        "operationId": "oauth_token_oauth_token_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "RFC 6749 error: `{\"error\": \"...\", \"error_description\": \"...\"}`"
+          },
+          "401": {
+            "description": "invalid_client: unknown client_id"
+          },
+          "429": {
+            "description": "Rate limit (30 per minute per address)"
+          },
+          "503": {
+            "description": "AUTH_CLOCK_NOT_SET: rebooted and the clock is not set"
+          }
+        }
+      }
+    },
+    "/oauth/revoke": {
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Revoke a refresh or access token (RFC 7009)",
+        "description": "Revoke a token; the answer is 200 whether or not the token was known.\n\nSend `application/x-www-form-urlencoded` with `token` and optionally\n`token_type_hint` and `client_id`. A refresh token revokes its whole\ngrant, with every access token issued under it. An access token revokes\nonly itself. A token belonging to another `client_id` is left alone.",
+        "operationId": "oauth_revoke_oauth_revoke_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "RFC 6749 error: `{\"error\": \"...\", \"error_description\": \"...\"}`"
+          },
+          "429": {
+            "description": "Rate limit (30 per minute per address)"
+          }
+        }
+      }
+    },
     "/api/v1/streaming/capture": {
       "get": {
         "tags": [
@@ -4207,6 +4677,142 @@
         ],
         "title": "ApiErrorResponse",
         "description": "Machine-readable API error response."
+      },
+      "AuthorizeErrorResponse": {
+        "properties": {
+          "error": {
+            "type": "string",
+            "title": "Error"
+          },
+          "error_description": {
+            "type": "string",
+            "title": "Error Description"
+          },
+          "redirectable": {
+            "type": "boolean",
+            "title": "Redirectable"
+          },
+          "redirect_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redirect Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "error",
+          "error_description",
+          "redirectable"
+        ],
+        "title": "AuthorizeErrorResponse",
+        "description": "An authorize error. redirect_url is present only when redirectable."
+      },
+      "AuthorizeParams": {
+        "properties": {
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          },
+          "redirect_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redirect Uri"
+          },
+          "response_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Type"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "code_challenge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Challenge"
+          },
+          "code_challenge_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Challenge Method"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "resource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource"
+          }
+        },
+        "type": "object",
+        "title": "AuthorizeParams",
+        "description": "The raw /oauth/authorize query parameters, posted as JSON.\n\nUnknown parameters are ignored, so whatever the client sent can be\nforwarded unchanged."
       },
       "BatteryInfo": {
         "properties": {
@@ -4502,6 +5108,55 @@
         "title": "ConnectionsResponse",
         "description": "Socket connections for a namespace."
       },
+      "ConsentView": {
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "title": "Client Id"
+          },
+          "client_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Name"
+          },
+          "is_dynamic": {
+            "type": "boolean",
+            "title": "Is Dynamic"
+          },
+          "redirect_uri": {
+            "type": "string",
+            "title": "Redirect Uri"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "resources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resources"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_id",
+          "client_name",
+          "is_dynamic",
+          "redirect_uri",
+          "scope",
+          "resources"
+        ],
+        "title": "ConsentView",
+        "description": "What the consent screen shows for a pending request."
+      },
       "DateTimeInfo": {
         "properties": {
           "datetime": {
@@ -4579,6 +5234,39 @@
         ],
         "title": "DeactivationResponse",
         "description": "Result of deactivating a configuration."
+      },
+      "DecisionRequest": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "approve": {
+            "type": "boolean",
+            "title": "Approve"
+          }
+        },
+        "type": "object",
+        "required": [
+          "username",
+          "approve"
+        ],
+        "title": "DecisionRequest",
+        "description": "The signed-in user's consent decision."
+      },
+      "DecisionResponse": {
+        "properties": {
+          "redirect_url": {
+            "type": "string",
+            "title": "Redirect Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "redirect_url"
+        ],
+        "title": "DecisionResponse",
+        "description": "Where to send the browser, for approval and denial alike."
       },
       "DeprecatedEndpointResponse": {
         "properties": {
@@ -4895,6 +5583,96 @@
         ],
         "title": "Files",
         "description": "Profiled clients and daily session reports."
+      },
+      "GrantList": {
+        "properties": {
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/GrantView"
+            },
+            "type": "array",
+            "title": "Grants"
+          }
+        },
+        "type": "object",
+        "required": [
+          "grants"
+        ],
+        "title": "GrantList",
+        "description": "A user's grants, newest first, revoked ones included."
+      },
+      "GrantView": {
+        "properties": {
+          "grant_id": {
+            "type": "integer",
+            "title": "Grant Id"
+          },
+          "client_id": {
+            "type": "string",
+            "title": "Client Id"
+          },
+          "client_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Name"
+          },
+          "is_dynamic": {
+            "type": "boolean",
+            "title": "Is Dynamic"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "resources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resources"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "last_used": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used"
+          },
+          "revoked": {
+            "type": "boolean",
+            "title": "Revoked"
+          }
+        },
+        "type": "object",
+        "required": [
+          "grant_id",
+          "client_id",
+          "client_name",
+          "is_dynamic",
+          "scope",
+          "resources",
+          "created_at",
+          "last_used",
+          "revoked"
+        ],
+        "title": "GrantView",
+        "description": "One connected app of a user, for the WebUI's Connected apps page."
       },
       "HTTPValidationError": {
         "properties": {
@@ -6832,6 +7610,60 @@
         "title": "Pci",
         "description": "List of detected PCI devices."
       },
+      "PendingAuthorization": {
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "title": "Client Id"
+          },
+          "client_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Name"
+          },
+          "is_dynamic": {
+            "type": "boolean",
+            "title": "Is Dynamic"
+          },
+          "redirect_uri": {
+            "type": "string",
+            "title": "Redirect Uri"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "resources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resources"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_id",
+          "client_name",
+          "is_dynamic",
+          "redirect_uri",
+          "scope",
+          "resources",
+          "request_id"
+        ],
+        "title": "PendingAuthorization",
+        "description": "A validated authorize request, stored until the user decides."
+      },
       "PhyCapabilities": {
         "properties": {
           "phy": {
@@ -8385,6 +9217,78 @@
         ],
         "title": "ValidationError"
       },
+      "WhoamiResponse": {
+        "properties": {
+          "did": {
+            "type": "string",
+            "title": "Did",
+            "description": "Device id the token was issued to"
+          },
+          "usr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usr",
+            "description": "Local account an OAuth token acts for"
+          },
+          "cid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cid",
+            "description": "OAuth client id"
+          },
+          "aud": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Aud",
+            "description": "Audiences; null for legacy tokens"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope",
+            "description": "OAuth scope"
+          },
+          "exp": {
+            "type": "integer",
+            "title": "Exp",
+            "description": "Expiry, seconds since the Unix epoch"
+          }
+        },
+        "type": "object",
+        "required": [
+          "did",
+          "exp"
+        ],
+        "title": "WhoamiResponse",
+        "description": "Identity and limits of the presented bearer token."
+      },
       "WifiCapabilitiesResponse": {
         "properties": {
           "adapters": {
@@ -9184,6 +10088,10 @@
     }
   },
   "tags": [
+    {
+      "name": "oauth",
+      "description": "OAuth 2.1 authorization server for MCP clients: server metadata and dynamic client registration, at the app root. Errors use RFC 6749 bodies, never 422. The `/api/v1/oauth/internal/*` routes serve the WebUI's authorize pages and accept only its localhost token."
+    },
     {
       "name": "authentication",
       "description": "JWT issuance and revocation. Remote clients authenticate once, then send `Authorization: Bearer <jwt>` on every request."

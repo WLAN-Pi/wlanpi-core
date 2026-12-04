@@ -1,10 +1,12 @@
 """Application settings loaded from the environment."""
 
 import logging
+import os
+import socket
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from wlanpi_core import constants
@@ -15,6 +17,37 @@ log = logging.getLogger(__name__)
 VALID_WLAN_MANAGEMENT = ("auto", "manual")
 DEFAULT_ACCESS_TOKEN_EXPIRE_DAYS = 7
 MAX_ACCESS_TOKEN_EXPIRE_DAYS = 365
+# Optional KEY=value overrides; environment variables take precedence.
+CONFIG_ENV_FILE = "/etc/wlanpi-core/config.env"
+ETH0_ADDRESS = Path("/sys/class/net/eth0/address")
+CORE_API_PORT = 31415
+MCP_PORT = 8767
+_warned_unreadable_config_env = False
+
+
+def expected_hostname() -> str | None:
+    """Return wlanpi-<last 3 hex digits of the eth0 MAC>, or None without eth0.
+
+    Same rule as expected_hostname in wlanpi-generate-certs.sh, which matches
+    the name wlanpi-rename-at-startup assigns. That script honors the
+    WLANPI_ETH0_MAC test hook, so this reads it too.
+    """
+    mac = os.environ.get("WLANPI_ETH0_MAC") or None
+    if mac is None:
+        try:
+            mac = ETH0_ADDRESS.read_text()
+        except OSError:
+            return None
+    mac = mac.strip().replace(":", "").lower()
+    if len(mac) < 3:
+        return None
+    return f"wlanpi-{mac[-3:]}"
+
+
+def oauth_host() -> str:
+    """Return the .local name OAuth URLs are built on."""
+    host = (expected_hostname() or socket.gethostname()).lower()
+    return host if host.endswith(".local") else f"{host}.local"
 
 
 class Settings(BaseSettings):
@@ -65,10 +98,68 @@ class Settings(BaseSettings):
         )
         return DEFAULT_ACCESS_TOKEN_EXPIRE_DAYS
 
-    model_config = SettingsConfigDict(case_sensitive=True)
+    # OAuth issuer and resource URLs; empty means derive from the hostname.
+    OAUTH_ISSUER: str = ""
+    OAUTH_CORE_AUDIENCE: str = ""
+    OAUTH_MCP_RESOURCE: str = ""
+    # Dynamic client registration (RFC 7591) at /oauth/register.
+    # Master switch for the OAuth authorization server (plan section 4). When
+    # false, metadata, /oauth/register, /oauth/token, /oauth/revoke and the
+    # internal authorize and grants endpoints answer 404, as if not shipped.
+    # For the staged release order: a core release that reaches devices before
+    # wlanpi-mcp's dedicated user (MCP-0) ships with OAUTH_ENABLED=false.
+    OAUTH_ENABLED: bool = True
+    OAUTH_DCR_ENABLED: bool = True
+    # https origins (scheme://host[:port]) DCR accepts as redirect URIs.
+    OAUTH_DCR_HTTPS_REDIRECT_ALLOWLIST: list[str] = []
+
+    @model_validator(mode="after")
+    def _derive_oauth_urls(self) -> Self:
+        """Fill unset OAuth URLs from the device's .local hostname."""
+        if not (
+            self.OAUTH_ISSUER and self.OAUTH_CORE_AUDIENCE and self.OAUTH_MCP_RESOURCE
+        ):
+            host = oauth_host()
+            self.OAUTH_ISSUER = self.OAUTH_ISSUER or f"https://{host}"
+            self.OAUTH_CORE_AUDIENCE = (
+                self.OAUTH_CORE_AUDIENCE or f"https://{host}:{CORE_API_PORT}"
+            )
+            self.OAUTH_MCP_RESOURCE = (
+                self.OAUTH_MCP_RESOURCE or f"https://{host}:{MCP_PORT}/mcp"
+            )
+        return self
+
+    model_config = SettingsConfigDict(
+        case_sensitive=True,
+        env_file=CONFIG_ENV_FILE,
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
 
-settings = Settings()
+def load_settings() -> Settings:
+    """Return the settings, tolerating an unreadable config.env.
+
+    /etc/wlanpi-core/config.env is root-owned; a process started by someone
+    else hits PermissionError inside pydantic-settings. Warn once and fall
+    back to environment variables and defaults, the same way wlanpi-mcp's
+    MCP-0 fix handles its config file.
+    """
+    global _warned_unreadable_config_env
+    try:
+        return Settings()
+    except PermissionError:
+        if not _warned_unreadable_config_env:
+            _warned_unreadable_config_env = True
+            log.warning(
+                "Cannot read %s (permission denied); continuing with "
+                "environment variables and defaults",
+                CONFIG_ENV_FILE,
+            )
+        return Settings(_env_file=None)
+
+
+settings = load_settings()
 
 
 def wlan_management_is_manual() -> bool:

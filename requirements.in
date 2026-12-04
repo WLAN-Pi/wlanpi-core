@@ -7,6 +7,9 @@ python-dotenv
 pydantic-settings
 requests
 slowapi
+# anyio 4.14 no longer requires sniffio, but devices upgraded from 2.4.13
+# break if it disappears (see debian/preinst); keep shipping it.
+sniffio
 Authlib
 aiosqlite
 sqlalchemy[asyncio]

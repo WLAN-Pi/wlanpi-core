@@ -30,6 +30,15 @@ def mock_wlanpi_group():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_rate_limits():
+    """Reset API rate limits per test; the suite shares one asgi app."""
+    from wlanpi_core.asgi import app
+    from wlanpi_core.core.rate_limit import new_rate_limiter
+
+    app.state.rate_limiter = new_rate_limiter()
+
+
+@pytest.fixture(autouse=True)
 def mock_app_initialization(monkeypatch):
     """Bypass filesystem-dependent startup in CI and local pytest."""
 
