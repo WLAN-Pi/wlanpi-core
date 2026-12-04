@@ -21,6 +21,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, mapped_column
 
 from wlanpi_core.constants import DATABASE_PATH
 from wlanpi_core.core.logging import get_logger
+from wlanpi_core.core.migrations import upgrade_database
 
 log = get_logger(__name__)
 
@@ -173,6 +174,9 @@ class DatabaseManager:
                 db_path = Path(DATABASE_PATH).parent
                 db_path.mkdir(parents=True, exist_ok=True)
 
+                # Migrations first; create_all then adds any table that has
+                # no revision yet and leaves migrated tables alone.
+                await upgrade_database(self._engine)
                 async with self._engine.begin() as conn:
                     await conn.run_sync(Base.metadata.create_all)
 

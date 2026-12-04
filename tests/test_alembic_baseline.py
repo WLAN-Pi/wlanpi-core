@@ -10,7 +10,9 @@ from alembic.script import ScriptDirectory
 
 from wlanpi_core.core.models import Base
 
-VERSIONS = Path(__file__).resolve().parent.parent / "alembic" / "versions"
+VERSIONS = (
+    Path(__file__).resolve().parent.parent / "wlanpi_core" / "alembic" / "versions"
+)
 BASELINE = VERSIONS / "6b98c9fd8477_initial_migration.py"
 OAUTH_TABLES = {
     "oauth_clients",
