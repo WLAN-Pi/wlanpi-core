@@ -5,12 +5,16 @@ published here is built from settings.OAUTH_ISSUER, never from the request's
 Host header.
 """
 
+import asyncio
 import json
+import re
 import secrets
 import time
 from collections.abc import Callable, Coroutine
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import HTTPException, Request, Response
 from fastapi.exception_handlers import http_exception_handler
@@ -19,10 +23,14 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from wlanpi_core.core.auth import AuthClockNotSetError
 from wlanpi_core.core.config import settings
 from wlanpi_core.core.database import DatabaseManager
 from wlanpi_core.core.logging import get_logger
+from wlanpi_core.core.models import OAuthClient, OAuthPendingRequest
 from wlanpi_core.core.repositories import OAuthRepository
+from wlanpi_core.core.token import BootDeadline, JWTError
+from wlanpi_core.services.pam_service import _account_status
 
 log = get_logger(__name__)
 
@@ -310,3 +318,302 @@ async def ensure_first_party_clients(db_manager: DatabaseManager) -> None:
                 dynamic=False,
             )
             await session.commit()
+
+
+# --- Authorization endpoint backend (CORE-6) -------------------------------
+
+PENDING_REQUEST_LIFETIME_S = 600
+CODE_LIFETIME_S = 60
+MAX_STATE_LENGTH = 1024
+_PKCE_CHALLENGE = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+@dataclass
+class AuthorizeError(Exception):
+    """An authorize-request error; redirect_uri is set only when it may redirect.
+
+    RFC 6749 section 4.1.2.1: an unknown client or a bad redirect URI is shown
+    to the user and never redirected; any later error goes back to the client.
+    """
+
+    error: str
+    description: str
+    redirect_uri: str | None = None
+    state: str | None = None
+
+    def body(self) -> dict[str, Any]:
+        """Return the internal API error body the WebUI reads."""
+        body: dict[str, Any] = {
+            "error": self.error,
+            "error_description": self.description,
+            "redirectable": self.redirect_uri is not None,
+        }
+        if self.redirect_uri is not None:
+            body["redirect_url"] = client_redirect_url(
+                self.redirect_uri,
+                {"error": self.error, "error_description": self.description},
+                self.state,
+            )
+        return body
+
+
+def normalize_resource(uri: str) -> str | None:
+    """Normalize an RFC 8707 resource for comparison; None if malformed.
+
+    Scheme and host are lowercased, a default port is dropped, and trailing
+    slashes are removed from the path (so `https://h/` equals `https://h`).
+    """
+    try:
+        parts = urlsplit(uri.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if scheme not in _DEFAULT_PORTS or not host or parts.fragment:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = host if port in (None, _DEFAULT_PORTS[scheme]) else f"{host}:{port}"
+    return urlunsplit((scheme, netloc, parts.path.rstrip("/"), parts.query, ""))
+
+
+def known_resources() -> dict[str, str]:
+    """Map each normalized audience this server issues for to its configured form."""
+    resources = {}
+    for configured in (settings.OAUTH_CORE_AUDIENCE, settings.OAUTH_MCP_RESOURCE):
+        normalized = normalize_resource(configured)
+        if normalized is not None:
+            resources[normalized] = configured
+    return resources
+
+
+def with_implied_audiences(resources: list[str]) -> list[str]:
+    """Add the core audience to any set that names the MCP resource.
+
+    During phase-1 passthrough (deviation 1) the MCP server forwards the
+    client's token to core, and core rejects a token whose aud lacks the core
+    audience. So the MCP resource implies core: [MCP] becomes [core, MCP],
+    while [core] alone stays [core]. Returns the set in configured order.
+    """
+    known = known_resources()
+    core = known.get(normalize_resource(settings.OAUTH_CORE_AUDIENCE) or "")
+    mcp = known.get(normalize_resource(settings.OAUTH_MCP_RESOURCE) or "")
+    chosen = set(resources)
+    if mcp is not None and core is not None and mcp in chosen:
+        chosen.add(core)
+    ordered = [uri for uri in known.values() if uri in chosen]
+    return ordered + [uri for uri in resources if uri not in ordered]
+
+
+def _loopback(parts: SplitResult) -> bool:
+    return parts.scheme == "http" and (parts.hostname or "").lower() in LOOPBACK_HOSTS
+
+
+def redirect_uri_matches(requested: str, registered: list[str]) -> bool:
+    """Match exactly, except that a loopback URI may use any port (RFC 8252 7.3)."""
+    if requested in registered:
+        return True
+    try:
+        want = urlsplit(requested)
+        if want.port is not None and not _loopback(want):
+            return False
+    except ValueError:
+        return False
+    for candidate in registered:
+        have = urlsplit(candidate)
+        if (
+            _loopback(want)
+            and _loopback(have)
+            and (want.hostname or "").lower() == (have.hostname or "").lower()
+            and (want.path, want.query) == (have.path, have.query)
+            and not want.fragment
+        ):
+            return True
+    return False
+
+
+def client_redirect_url(
+    redirect_uri: str, params: dict[str, str], state: str | None
+) -> str:
+    """Append params, state and iss (RFC 9207) to the client's redirect URI."""
+    parts = urlsplit(redirect_uri)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    query.extend(params.items())
+    if state is not None:
+        query.append(("state", state))
+    query.append(("iss", settings.OAUTH_ISSUER.rstrip("/")))
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
+def _string_param(params: dict[str, Any], name: str) -> str | None:
+    value = params.get(name)
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise AuthorizeError("invalid_request", f"{name} must be a string")
+    return value
+
+
+def _resources(raw: Any, redirect: dict[str, Any]) -> list[str]:
+    known = known_resources()
+    if raw is None or raw == "" or raw == []:
+        return list(dict.fromkeys(known.values()))
+    values = raw if isinstance(raw, list) else [raw]
+    resources = []
+    for value in values:
+        normalized = normalize_resource(value) if isinstance(value, str) else None
+        if normalized not in known:
+            raise AuthorizeError("invalid_target", "Unknown resource", **redirect)
+        resources.append(known[normalized])
+    return with_implied_audiences(list(dict.fromkeys(resources)))
+
+
+async def validate_authorize_request(
+    repo: OAuthRepository, params: dict[str, Any]
+) -> tuple[OAuthClient, dict[str, Any]]:
+    """Validate authorize query parameters in RFC 6749 section 4.1.2.1 order.
+
+    Returns the client and the fields to store as a pending request.
+
+    Raises:
+        AuthorizeError: redirectable only once client and redirect URI are valid.
+    """
+    client_id = _string_param(params, "client_id")
+    client = await repo.get_client(client_id) if client_id else None
+    if client is None:
+        raise AuthorizeError("invalid_request", "Unknown or missing client_id")
+    redirect_uri = _string_param(params, "redirect_uri")
+    if redirect_uri is None or not redirect_uri_matches(
+        redirect_uri, list(client.redirect_uris)
+    ):
+        raise AuthorizeError("invalid_request", "Missing or unregistered redirect_uri")
+
+    state = params.get("state")
+    state = state if isinstance(state, str) and state else None
+    redirect: dict[str, Any] = {"redirect_uri": redirect_uri, "state": state}
+    if state is not None and len(state) > MAX_STATE_LENGTH:
+        raise AuthorizeError(
+            "invalid_request", "state is too long", redirect_uri=redirect_uri
+        )
+    try:
+        response_type = _string_param(params, "response_type")
+        if response_type != "code":
+            raise AuthorizeError(
+                "unsupported_response_type", "response_type must be code", **redirect
+            )
+        challenge = _string_param(params, "code_challenge")
+        method = _string_param(params, "code_challenge_method")
+        if challenge is None:
+            raise AuthorizeError(
+                "invalid_request", "PKCE code_challenge is required", **redirect
+            )
+        if method != "S256":
+            raise AuthorizeError(
+                "invalid_request", "code_challenge_method must be S256", **redirect
+            )
+        if not _PKCE_CHALLENGE.match(challenge):
+            raise AuthorizeError(
+                "invalid_request", "Malformed code_challenge", **redirect
+            )
+        scope = _string_param(params, "scope") or SCOPE
+        if scope.split() != [SCOPE]:
+            raise AuthorizeError("invalid_scope", f"scope must be {SCOPE}", **redirect)
+        resources = _resources(params.get("resource"), redirect)
+    except AuthorizeError as exc:
+        if exc.redirect_uri is None:
+            # A wrong type on a parameter after the redirect URI is still redirectable.
+            raise AuthorizeError(exc.error, exc.description, **redirect) from None
+        raise
+    return client, {
+        "client_id": client.client_id,
+        "redirect_uri": redirect_uri,
+        "state": state,
+        "code_challenge": challenge,
+        "scope": SCOPE,
+        "resources": resources,
+    }
+
+
+def consent_view(client: OAuthClient, request: OAuthPendingRequest) -> dict[str, Any]:
+    """Return what the WebUI shows on the consent screen (field names are its contract)."""
+    return {
+        "client_id": client.client_id,
+        "client_name": client.client_name,
+        "is_dynamic": client.dynamic,
+        "redirect_uri": request.redirect_uri,
+        "scope": request.scope,
+        "resources": list(request.resources),
+    }
+
+
+async def create_pending_request(
+    repo: OAuthRepository, params: dict[str, Any]
+) -> dict[str, Any]:
+    """Validate params, store a pending request, and return the WebUI view with request_id."""
+    client, fields = await validate_authorize_request(repo, params)
+    request_id = secrets.token_urlsafe(32)
+    row = await repo.add_pending_request(
+        request_id, deadline=BootDeadline.after(PENDING_REQUEST_LIFETIME_S), **fields
+    )
+    return {"request_id": request_id, **consent_view(client, row)}
+
+
+async def live_pending_request(
+    repo: OAuthRepository, request_id: str, take: bool
+) -> OAuthPendingRequest:
+    """Return an unexpired pending request; take=True also consumes it.
+
+    Raises:
+        AuthorizeError: not redirectable, when missing or expired.
+        JWTError: AUTH_CLOCK_NOT_SET after a reboot before NTP sync.
+    """
+    if take:
+        row = await repo.take_pending_request(request_id)
+    else:
+        row = await repo.get_pending_request(request_id)
+    if row is None:
+        raise AuthorizeError("invalid_request", "Unknown or completed request")
+    try:
+        expired = row.deadline.expired()
+    except JWTError:
+        raise AuthClockNotSetError from None
+    if expired:
+        if not take:
+            await repo.delete(row)
+        raise AuthorizeError("invalid_request", "The authorization request expired")
+    return row
+
+
+async def decide(
+    repo: OAuthRepository, request_id: str, username: str, approve: bool
+) -> str:
+    """Record the user's decision and return the client redirect URL.
+
+    Approval issues a code only while the account passes _account_status
+    (exists, in sudo, not locked or expired); otherwise, and on denial, the
+    redirect carries error=access_denied.
+    """
+    request = await live_pending_request(repo, request_id, take=True)
+    denied = client_redirect_url(
+        request.redirect_uri, {"error": "access_denied"}, request.state
+    )
+    if not approve:
+        return denied
+    account = await asyncio.to_thread(_account_status, username)
+    if not account.active or not account.password_fingerprint:
+        log.info("OAuth approval refused for an inactive or non-sudo account")
+        return denied
+    code = secrets.token_urlsafe(32)
+    await repo.add_code(
+        code,
+        request,
+        username,
+        account.password_fingerprint,
+        BootDeadline.after(CODE_LIFETIME_S),
+    )
+    client = await repo.get_client(request.client_id)
+    if client is not None:
+        client.last_used_at = datetime.now(UTC)
+    return client_redirect_url(request.redirect_uri, {"code": code}, request.state)
