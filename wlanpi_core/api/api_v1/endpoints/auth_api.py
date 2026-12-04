@@ -160,7 +160,7 @@ async def pam_account(body: PAMAccountRequest) -> PAMAccountResponse:
         403: {
             "description": (
                 "device_id is reserved for on-device use, or does not match"
-                " the bearer token"
+                " the bearer token, or the bearer is an OAuth access token"
             )
         },
         412: {"description": "device_id missing from request body"},
@@ -183,12 +183,18 @@ async def generate_token(
     The `wlanpi-webui` device id is reserved: only localhost HMAC callers can
     mint it (403 otherwise). A bearer can mint a token only for its own
     device id. Any other device id returns 403, and the bearer used for the
-    call stays valid until it expires.
+    call stays valid until it expires. An OAuth access token cannot call this
+    endpoint (403); use the OAuth refresh flow instead.
 
     Send the returned `access_token` as `Authorization: Bearer <token>` on all
     subsequent API calls until expiry (default 7 days) or `DELETE /auth/token`.
     """
     try:
+        if isinstance(caller, TokenValidationResult) and caller.client_id:
+            # An OAuth token must not become a legacy token outside its grant.
+            raise HTTPException(
+                status_code=403, detail="OAuth tokens cannot mint API tokens"
+            )
         device_id = _require_device_id(token_request)
         if (
             device_id == PAM_CLIENT_DEVICE_ID

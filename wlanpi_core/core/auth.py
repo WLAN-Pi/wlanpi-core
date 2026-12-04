@@ -59,14 +59,20 @@ async def verify_local_auth(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = DEFAULT_SECURITY,
 ) -> Caller:
-    """Bearer or HMAC, localhost only; a bearer must belong to PAM_CLIENT_DEVICE_ID."""
+    """Bearer or HMAC, localhost only; a bearer must belong to PAM_CLIENT_DEVICE_ID.
+
+    OAuth tokens (carrying cid) are refused whatever their device id.
+    """
     if not is_localhost_request(request):
         raise HTTPException(
             status_code=403,
             detail="Access forbidden: endpoint available only on localhost",
         )
     result = await verify_auth_wrapper(request, credentials)
-    if credentials and getattr(result, "device_id", None) != PAM_CLIENT_DEVICE_ID:
+    if credentials and (
+        getattr(result, "client_id", None)
+        or getattr(result, "device_id", None) != PAM_CLIENT_DEVICE_ID
+    ):
         raise HTTPException(
             status_code=403, detail="Access forbidden: token not permitted"
         )

@@ -130,6 +130,37 @@ class TokenValidationResult:
             if not self.error:
                 raise ValueError("Invalid tokens must have an error message")
 
+    def _claim(self, name: str) -> Any:
+        return (self.payload or {}).get(name)
+
+    @property
+    def audience(self) -> list[str] | None:
+        """Return the aud claim as a list; None for legacy tokens without one."""
+        aud = self._claim("aud")
+        if aud is None:
+            return None
+        return [aud] if isinstance(aud, str) else list(aud)
+
+    @property
+    def scope(self) -> str | None:
+        """Return the OAuth scope claim, if any."""
+        return self._claim("scope")
+
+    @property
+    def user(self) -> str | None:
+        """Return the local account (usr) an OAuth token acts for, if any."""
+        return self._claim("usr")
+
+    @property
+    def client_id(self) -> str | None:
+        """Return the OAuth client id (cid); set only on OAuth tokens."""
+        return self._claim("cid")
+
+    @property
+    def grant_id(self) -> int | None:
+        """Return the OAuth grant id (gid), if any."""
+        return self._claim("gid")
+
     @property
     def exp(self) -> datetime | None:
         """Get expiration time if payload exists."""
@@ -249,9 +280,32 @@ class TokenManager:
         return new_key
 
     async def create_token(
-        self, device_id: str, expires_delta: timedelta | None = None
+        self,
+        device_id: str,
+        expires_delta: timedelta | None = None,
+        *,
+        audience: list[str] | None = None,
+        scope: str | None = None,
+        user: str | None = None,
+        client_id: str | None = None,
+        grant_id: int | None = None,
     ) -> str:
-        """Create and store a JWT for device_id; lifetime defaults to ACCESS_TOKEN_EXPIRE_DAYS."""
+        """Create and store a JWT for device_id; lifetime defaults to ACCESS_TOKEN_EXPIRE_DAYS.
+
+        The OAuth arguments add the aud, scope, usr, cid and gid claims. Left
+        unset, the token carries none of them, exactly as before OAuth.
+        """
+        oauth_claims = {
+            name: value
+            for name, value in (
+                ("aud", audience),
+                ("scope", scope),
+                ("usr", user),
+                ("cid", client_id),
+                ("gid", grant_id),
+            )
+            if value is not None
+        }
         lifetime = expires_delta or timedelta(days=settings.ACCESS_TOKEN_EXPIRE_DAYS)
         deadline = BootDeadline.after(lifetime.total_seconds())
         expires = datetime.fromtimestamp(deadline.wall_deadline, UTC)
@@ -279,6 +333,7 @@ class TokenManager:
                             "jti": secrets.token_hex(16),
                             "bid": deadline.boot_id,
                             "bexp": deadline.boottime_deadline,
+                            **oauth_claims,
                         }
 
                         jwt_token = jwt.encode(
@@ -337,6 +392,24 @@ class TokenManager:
         except OverflowError as exc:
             raise JWTError(f"Invalid {name} claim") from exc
         return value
+
+    @staticmethod
+    def _validate_audience(payload: dict[str, Any]) -> None:
+        """Require the core audience in aud when a token has one.
+
+        Legacy tokens carry no aud and are accepted. Every token path calls
+        verify_token, so the REST API and the capture WebSocket both enforce it.
+        """
+        if "aud" not in payload:
+            return
+        aud = payload["aud"]
+        audiences = [aud] if isinstance(aud, str) else aud
+        if not isinstance(audiences, list) or not all(
+            isinstance(item, str) for item in audiences
+        ):
+            raise JWTError("Invalid aud claim")
+        if settings.OAUTH_CORE_AUDIENCE not in audiences:
+            raise JWTError("Invalid audience")
 
     @classmethod
     def _validate_lifetime(cls, payload: Any) -> None:
@@ -401,6 +474,7 @@ class TokenManager:
                     raise JWTError("Invalid device ID")
                 if str(payload["kid"]) != str(token_model.key_id):
                     raise JWTError("Invalid signing key claim")
+                self._validate_audience(payload)
                 self._validate_lifetime(payload)
             except (JoseError, JWTError) as exc:
                 return TokenValidationResult(is_valid=False, error=str(exc))
