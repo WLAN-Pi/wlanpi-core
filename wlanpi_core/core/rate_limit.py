@@ -83,6 +83,11 @@ async def caller_key(request: Request) -> str | None:
     return f"ip:{rate_limit_key(request)}"
 
 
+async def address_key(request: Request) -> str:
+    """Count every request against its client address, bearer or not."""
+    return f"ip:{rate_limit_key(request)}"
+
+
 def rate_limit(
     limit: str, scope: str, key: KeyFunc = caller_key
 ) -> Callable[[HTTPConnection], Awaitable[None]]:

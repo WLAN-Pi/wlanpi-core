@@ -102,6 +102,10 @@ class Settings(BaseSettings):
     OAUTH_ISSUER: str = ""
     OAUTH_CORE_AUDIENCE: str = ""
     OAUTH_MCP_RESOURCE: str = ""
+    # Dynamic client registration (RFC 7591) at /oauth/register.
+    OAUTH_DCR_ENABLED: bool = True
+    # https origins (scheme://host[:port]) DCR accepts as redirect URIs.
+    OAUTH_DCR_HTTPS_REDIRECT_ALLOWLIST: list[str] = []
 
     @model_validator(mode="after")
     def _derive_oauth_urls(self) -> Self:

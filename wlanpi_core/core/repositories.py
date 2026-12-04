@@ -6,7 +6,7 @@ import hashlib
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -346,6 +346,49 @@ class OAuthRepository(BaseRepository):
                 dynamic=dynamic,
             )
         )
+
+    async def count_dynamic_clients(self) -> int:
+        """Return how many clients were registered through DCR."""
+        query = select(func.count()).where(OAuthClient.dynamic.is_(True))
+        return int((await self._session.execute(query)).scalar_one())
+
+    async def least_recently_used_idle_client(self) -> OAuthClient | None:
+        """Return the DCR client used longest ago with no unrevoked grant.
+
+        An expired but unrevoked grant still counts as live, so this never
+        needs the clock; cleanup (CORE-8) revokes expired grants.
+        """
+        live = select(OAuthGrant.client_id).where(OAuthGrant.revoked.is_(False))
+        query = (
+            select(OAuthClient)
+            .where(OAuthClient.dynamic.is_(True), OAuthClient.client_id.not_in(live))
+            .order_by(
+                func.coalesce(OAuthClient.last_used_at, OAuthClient.created_at),
+                OAuthClient.created_at,
+            )
+            .limit(1)
+        )
+        return (await self._session.execute(query)).scalar_one_or_none()
+
+    async def delete_client(self, client: OAuthClient) -> None:
+        """Delete a client and every row that refers to it.
+
+        SQLite does not enforce the foreign keys, so children go explicitly.
+        """
+        grants = select(OAuthGrant.id).where(OAuthGrant.client_id == client.client_id)
+        for statement in (
+            delete(OAuthRefreshToken).where(OAuthRefreshToken.grant_id.in_(grants)),
+            delete(OAuthAccessToken).where(OAuthAccessToken.grant_id.in_(grants)),
+            delete(OAuthAuthorizationCode).where(
+                OAuthAuthorizationCode.client_id == client.client_id
+            ),
+            delete(OAuthPendingRequest).where(
+                OAuthPendingRequest.client_id == client.client_id
+            ),
+            delete(OAuthGrant).where(OAuthGrant.client_id == client.client_id),
+        ):
+            await self._session.execute(statement)
+        await self.delete(client)
 
     async def add_pending_request(
         self,
