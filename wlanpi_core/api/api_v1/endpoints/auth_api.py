@@ -18,6 +18,7 @@ from wlanpi_core.core.auth import (
 )
 from wlanpi_core.core.config import settings
 from wlanpi_core.core.logging import get_logger
+from wlanpi_core.core.oauth import revoke_user_grants
 from wlanpi_core.core.token import TokenValidationResult
 from wlanpi_core.schemas.auth import (
     KeyResponse,
@@ -90,7 +91,9 @@ async def pam_authenticate(body: PAMAuthRequest) -> PAMAuthResponse:
     include_in_schema=False,
     dependencies=[Depends(verify_local_auth)],
 )
-async def pam_change_password(body: PAMChangePasswordRequest) -> PAMAuthResponse:
+async def pam_change_password(
+    request: Request, body: PAMChangePasswordRequest
+) -> PAMAuthResponse:
     """Change an expired password through PAM (localhost only).
 
     Accepts the `wlanpi-webui` bearer token or the legacy localhost HMAC.
@@ -131,7 +134,24 @@ async def pam_change_password(body: PAMChangePasswordRequest) -> PAMAuthResponse
         raise HTTPException(
             status_code=503, detail="Authentication service unavailable"
         )
+    await _revoke_oauth_grants(request, username)
     return PAMAuthResponse(status="success")
+
+
+async def _revoke_oauth_grants(request: Request, username: str) -> None:
+    """Revoke the user's OAuth grants after a password change.
+
+    The password has already changed, so a failure here is logged rather
+    than reported: the grants still fail their next refresh, because the
+    password fingerprint no longer matches.
+    """
+    try:
+        count = await revoke_user_grants(request.app.state.db_manager, username)
+    except Exception:
+        log.exception("Could not revoke OAuth grants after a password change")
+        return
+    if count:
+        log.info("Revoked %s OAuth grant(s) after a password change", count)
 
 
 @router.post(

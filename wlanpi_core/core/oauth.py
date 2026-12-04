@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 from urllib.parse import (
     SplitResult,
@@ -31,6 +32,8 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from wlanpi_core.core.auth import AuthClockNotSetError
@@ -563,6 +566,7 @@ async def create_pending_request(
 ) -> dict[str, Any]:
     """Validate params, store a pending request, and return the WebUI view with request_id."""
     client, fields = await validate_authorize_request(repo, params)
+    await purge_expired_for_client(repo, client.client_id)
     request_id = secrets.token_urlsafe(32)
     row = await repo.add_pending_request(
         request_id, deadline=BootDeadline.after(PENDING_REQUEST_LIFETIME_S), **fields
@@ -606,6 +610,7 @@ async def decide(
     redirect carries error=access_denied.
     """
     request = await live_pending_request(repo, request_id, take=True)
+    await purge_expired_for_client(repo, request.client_id)
     denied = client_redirect_url(
         request.redirect_uri, {"error": "access_denied"}, request.state
     )
@@ -749,66 +754,237 @@ async def _redeem_code(
     return grant, resources
 
 
-async def exchange_token(
-    db_manager: DatabaseManager, token_manager: Any, form: dict[str, str]
+async def _write_transaction(
+    db_manager: DatabaseManager,
+    work: Callable[[AsyncSession], Coroutine[Any, Any, dict[str, Any]]],
 ) -> dict[str, Any]:
-    """Handle a token request and return the RFC 6749 section 5.1 response.
+    """Run work in one BEGIN IMMEDIATE transaction and return its result.
 
-    The code is marked used and the grant stored before the access token is
-    minted: TokenManager.create_token takes its own write transaction, which
-    SQLite cannot open while this one is uncommitted.
-
-    Raises:
-        OAuthError: any RFC 6749 section 5.2 error.
-        AuthClockNotSetError: a code checked after reboot before NTP sync.
+    An OAuthError still commits, so a revocation decided on the way to the
+    error (code replay, refresh reuse, account change) is kept. Any other
+    exception, AuthClockNotSetError included, rolls everything back.
     """
-    grant_type = _required(form, "grant_type")
-    if grant_type == "refresh_token":
-        # CORE-8 implements refresh rotation; until then it is unsupported.
-        raise OAuthError("unsupported_grant_type", "refresh_token is not supported yet")
-    if grant_type != "authorization_code":
-        raise OAuthError("unsupported_grant_type", "Unsupported grant_type")
-
-    refresh_token = secrets.token_urlsafe(32)
+    error: OAuthError | None = None
     async with db_manager.session() as session:
-        repo = OAuthRepository(session)
-        try:
-            grant, resources = await _redeem_code(repo, form)
-        except OAuthError:
-            # Keep a replay's revocation; nothing else was written.
-            await session.commit()
-            raise
-        await repo.add_refresh_token(
-            refresh_token, grant, BootDeadline.after(REFRESH_TOKEN_LIFETIME_S)
-        )
-        await session.commit()
-        grant_id, username, client_id, scope = (
-            grant.id,
-            grant.username,
-            grant.client_id,
-            grant.scope,
-        )
+        async with session.begin():
+            # One writer at a time; also serializes with signing-key rotation.
+            await session.execute(text("BEGIN IMMEDIATE"))
+            try:
+                return await work(session)
+            except OAuthError as exc:
+                error = exc
+    raise error
 
-    access_token = await token_manager.create_token(
-        f"oauth:{client_id}",
+
+async def _issue_tokens(
+    session: AsyncSession,
+    token_manager: Any,
+    grant: OAuthGrant,
+    resources: list[str],
+    refresh_token: str,
+) -> dict[str, Any]:
+    """Mint the access token and return the RFC 6749 section 5.1 response."""
+    access_token, token_row = await token_manager.mint_token(
+        session,
+        f"oauth:{grant.client_id}",
         timedelta(seconds=ACCESS_TOKEN_LIFETIME_S),
         audience=resources,
-        scope=scope,
-        user=username,
-        client_id=client_id,
-        grant_id=grant_id,
+        scope=grant.scope,
+        user=grant.username,
+        client_id=grant.client_id,
+        grant_id=grant.id,
     )
-    async with db_manager.session() as session:
-        repo = OAuthRepository(session)
-        await repo.link_issued_token(grant_id, access_token)
-        client = await repo.get_client(client_id)
-        if client is not None:
-            client.last_used_at = datetime.now(UTC)
-        await session.commit()
+    repo = OAuthRepository(session)
+    await repo.link_access_token(grant, token_row)
+    client = await repo.get_client(grant.client_id)
+    if client is not None:
+        client.last_used_at = datetime.now(UTC)
     return {
         "access_token": access_token,
         "token_type": "Bearer",
         "expires_in": ACCESS_TOKEN_LIFETIME_S,
         "refresh_token": refresh_token,
-        "scope": scope,
+        "scope": grant.scope,
     }
+
+
+def _check_scope(raw: str | None, granted: str) -> None:
+    """Refuse a refresh scope other than the grant's (RFC 6749 section 6)."""
+    if raw is not None and raw.split() != granted.split():
+        raise OAuthError("invalid_scope", "scope exceeds the grant")
+
+
+async def _account_still_allowed(grant: OAuthGrant) -> bool:
+    account = await asyncio.to_thread(_account_status, grant.username)
+    return bool(
+        account.active
+        and account.password_fingerprint
+        and account.password_fingerprint == grant.password_fingerprint
+    )
+
+
+async def _refresh(
+    session: AsyncSession, token_manager: Any, form: dict[str, str]
+) -> dict[str, Any]:
+    """Rotate a refresh token (RFC 6749 section 6, OAuth 2.1 reuse detection)."""
+    repo = OAuthRepository(session)
+    presented = _required(form, "refresh_token")
+    client_id = _required(form, "client_id")
+    if await repo.get_client(client_id) is None:
+        raise OAuthError("invalid_client", "Unknown client")
+    old = await repo.get_refresh_token(presented)
+    if old is None:
+        raise OAuthError("invalid_grant", "Unknown refresh token")
+    grant = await repo.get_grant(old.grant_id)
+    if grant is None or grant.client_id != client_id:
+        raise OAuthError("invalid_grant", "Refresh token was issued to another client")
+    if old.rotated_at is not None:
+        # Reuse of a rotated token: someone else may hold the family.
+        if not grant.revoked:
+            log.warning("Refresh token reused; revoking grant %s", grant.id)
+            await repo.revoke_grant(grant.id)
+        raise OAuthError("invalid_grant", "Refresh token already used")
+    if grant.revoked:
+        raise OAuthError("invalid_grant", "Grant revoked")
+    # A clock fault raises AuthClockNotSetError here, before any revocation.
+    if _expired(grant.deadline) or _expired(old.deadline):
+        raise OAuthError("invalid_grant", "Refresh token expired")
+    if not await _account_still_allowed(grant):
+        log.info("OAuth grant %s revoked: account changed", grant.id)
+        await repo.revoke_grant(grant.id)
+        raise OAuthError("invalid_grant", "The account can no longer authorize")
+    _check_scope(form.get("scope"), grant.scope)
+    resources = _token_resources(form.get("resource"), list(grant.resources))
+
+    new_refresh = secrets.token_urlsafe(32)
+    await repo.rotate_refresh_token(
+        old, new_refresh, BootDeadline.after(REFRESH_TOKEN_LIFETIME_S)
+    )
+    return await _issue_tokens(session, token_manager, grant, resources, new_refresh)
+
+
+async def _authorization_code(
+    session: AsyncSession, token_manager: Any, form: dict[str, str]
+) -> dict[str, Any]:
+    repo = OAuthRepository(session)
+    grant, resources = await _redeem_code(repo, form)
+    refresh_token = secrets.token_urlsafe(32)
+    await repo.add_refresh_token(
+        refresh_token, grant, BootDeadline.after(REFRESH_TOKEN_LIFETIME_S)
+    )
+    return await _issue_tokens(session, token_manager, grant, resources, refresh_token)
+
+
+async def exchange_token(
+    db_manager: DatabaseManager, token_manager: Any, form: dict[str, str]
+) -> dict[str, Any]:
+    """Handle a token request and return the RFC 6749 section 5.1 response.
+
+    Each grant runs in one BEGIN IMMEDIATE transaction that also mints the
+    access token, so a grant, its refresh token and its access token are
+    stored together or not at all.
+
+    Raises:
+        OAuthError: any RFC 6749 section 5.2 error.
+        AuthClockNotSetError: a code or refresh token checked after reboot
+            before NTP sync; nothing is revoked.
+    """
+    grant_type = _required(form, "grant_type")
+    if grant_type == "authorization_code":
+        handler = _authorization_code
+    elif grant_type == "refresh_token":
+        # CORE-8: replaces CORE-7's unsupported_grant_type placeholder.
+        handler = _refresh
+    else:
+        raise OAuthError("unsupported_grant_type", "Unsupported grant_type")
+    return await _write_transaction(
+        db_manager, partial(handler, token_manager=token_manager, form=form)
+    )
+
+
+async def revoke_token(db_manager: DatabaseManager, form: dict[str, str]) -> None:
+    """Revoke a refresh or access token (RFC 7009); unknown tokens are ignored.
+
+    A refresh token revokes its whole grant; an OAuth access token revokes
+    only itself. When client_id is sent and the token belongs to another
+    client, nothing happens. Legacy (non-OAuth) tokens are not touched.
+
+    Raises:
+        OAuthError: invalid_request when token is missing.
+    """
+    token = _required(form, "token")
+    client_id = form.get("client_id")
+
+    async def _revoke(session: AsyncSession) -> dict[str, Any]:
+        repo = OAuthRepository(session)
+        refresh = await repo.get_refresh_token(token)
+        if refresh is not None:
+            grant = await repo.get_grant(refresh.grant_id)
+            if grant is not None and client_id in (None, grant.client_id):
+                await repo.revoke_grant(grant.id)
+            return {}
+        link = await repo.get_access_token_link(token)
+        if link is not None:
+            token_row, grant = link
+            if client_id in (None, grant.client_id):
+                token_row.revoked = True
+        return {}
+
+    await _write_transaction(db_manager, _revoke)
+
+
+async def revoke_user_grants(db_manager: DatabaseManager, username: str) -> int:
+    """Revoke every live grant of username, with its tokens; return how many."""
+    async with db_manager.session() as session:
+        count = await OAuthRepository(session).revoke_user_grants(username)
+        await session.commit()
+    return count
+
+
+# --- Cleanup (CORE-8, plan 1.5) -----------------------------------------------
+
+DCR_IDLE_LIFETIME = timedelta(days=30)
+
+
+def _deadline_passed(row: Any) -> bool:
+    """Return whether a boot-bound row has expired; keep it when the clock is unset."""
+    try:
+        return bool(row.deadline.expired())
+    except JWTError:
+        return False
+
+
+async def purge_expired_for_client(repo: OAuthRepository, client_id: str) -> int:
+    """Delete this client's expired pending requests and codes (lazy cleanup)."""
+    rows = await repo.pending_requests_and_codes(client_id)
+    expired = [row for row in rows if _deadline_passed(row)]
+    for row in expired:
+        await repo.delete(row)
+    return len(expired)
+
+
+async def cleanup_expired(db_manager: DatabaseManager) -> dict[str, int]:
+    """Delete expired OAuth rows and long-idle DCR clients; return counts.
+
+    Pending requests, codes and refresh tokens go once their boot-bound
+    deadline passes (rows are kept while the clock is unset). A DCR client
+    unused for 30 days with no unrevoked grant goes with its rows.
+    """
+    async with db_manager.session() as session:
+        repo = OAuthRepository(session)
+        counts = {"pending": 0, "codes": 0, "refresh": 0, "clients": 0}
+        for kind, rows in (
+            ("pending", await repo.all_pending_requests()),
+            ("codes", await repo.all_codes()),
+            ("refresh", await repo.all_refresh_tokens()),
+        ):
+            for row in rows:
+                if _deadline_passed(row):
+                    await repo.delete(row)
+                    counts[kind] += 1
+        idle_before = datetime.now(UTC).replace(tzinfo=None) - DCR_IDLE_LIFETIME
+        for client in await repo.idle_dynamic_clients(idle_before):
+            await repo.delete_client(client)
+            counts["clients"] += 1
+        await session.commit()
+    return counts

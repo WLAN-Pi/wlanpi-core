@@ -349,11 +349,12 @@ def test_unknown_client_is_401_invalid_client(live):
     _error(_token(live, _form(_code(live), client_id="nobody")), "invalid_client", 401)
 
 
-def test_refresh_token_grant_is_unsupported_until_core8(live):
-    # CORE-8 implements refresh rotation; this test changes with it.
-    resp = _token(live, {"grant_type": "refresh_token", "refresh_token": "x"})
+def test_unknown_refresh_token_is_invalid_grant(live):
+    # CORE-8 replaced CORE-7's unsupported_grant_type placeholder; the
+    # refresh grant is tested in test_oauth_refresh_revoke.py.
+    form = {"grant_type": "refresh_token", "refresh_token": "x", "client_id": "dcr-1"}
 
-    _error(resp, "unsupported_grant_type")
+    _error(_token(live, form), "invalid_grant")
 
 
 def test_json_body_is_400_not_422(live):

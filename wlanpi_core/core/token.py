@@ -295,21 +295,6 @@ class TokenManager:
         The OAuth arguments add the aud, scope, usr, cid and gid claims. Left
         unset, the token carries none of them, exactly as before OAuth.
         """
-        oauth_claims = {
-            name: value
-            for name, value in (
-                ("aud", audience),
-                ("scope", scope),
-                ("usr", user),
-                ("cid", client_id),
-                ("gid", grant_id),
-            )
-            if value is not None
-        }
-        lifetime = expires_delta or timedelta(days=settings.ACCESS_TOKEN_EXPIRE_DAYS)
-        deadline = BootDeadline.after(lifetime.total_seconds())
-        expires = datetime.fromtimestamp(deadline.wall_deadline, UTC)
-
         max_retries = 3
         retry_count = 0
 
@@ -319,37 +304,16 @@ class TokenManager:
                     async with session.begin():
                         # Serialize active-key selection with key rotation.
                         await session.execute(text("BEGIN IMMEDIATE"))
-                        device_repo = DeviceRepository(session)
-                        await device_repo.get_or_create_device(device_id)
-                        signing_key = await self._get_or_create_signing_key(session)
-
-                        claims = {
-                            "sub": system_service.get_hostname(),
-                            "iss": "wlanpi-core",
-                            "did": device_id,
-                            "exp": int(expires.timestamp()),
-                            "iat": int(deadline.wall_start),
-                            "kid": str(signing_key.id),
-                            "jti": secrets.token_hex(16),
-                            "bid": deadline.boot_id,
-                            "bexp": deadline.boottime_deadline,
-                            **oauth_claims,
-                        }
-
-                        jwt_token = jwt.encode(
-                            header={"alg": "HS256", "kid": str(signing_key.id)},
-                            payload=claims,
-                            key=signing_key.key,
-                        ).decode("utf-8")
-
-                        token_model = Token(
-                            token=jwt_token,
-                            device_id=device_id,
-                            key_id=signing_key.id,
-                            expires_at=expires,
+                        jwt_token, _ = await self.mint_token(
+                            session,
+                            device_id,
+                            expires_delta,
+                            audience=audience,
+                            scope=scope,
+                            user=user,
+                            client_id=client_id,
+                            grant_id=grant_id,
                         )
-                        session.add(token_model)
-
                     return jwt_token
 
                 except sqlalchemy_exc.IntegrityError as e:
@@ -380,6 +344,68 @@ class TokenManager:
                     raise
 
         raise RuntimeError("Token creation retry loop exited unexpectedly")
+
+    async def mint_token(
+        self,
+        session: AsyncSession,
+        device_id: str,
+        expires_delta: timedelta | None = None,
+        *,
+        audience: list[str] | None = None,
+        scope: str | None = None,
+        user: str | None = None,
+        client_id: str | None = None,
+        grant_id: int | None = None,
+    ) -> tuple[str, Token]:
+        """Sign a JWT and add its tokens row inside the caller's write transaction.
+
+        The caller must already hold the write lock (BEGIN IMMEDIATE), which
+        serializes signing-key selection with key rotation. OAuth uses this
+        to store a token together with the grant rows it belongs to.
+        """
+        oauth_claims = {
+            name: value
+            for name, value in (
+                ("aud", audience),
+                ("scope", scope),
+                ("usr", user),
+                ("cid", client_id),
+                ("gid", grant_id),
+            )
+            if value is not None
+        }
+        lifetime = expires_delta or timedelta(days=settings.ACCESS_TOKEN_EXPIRE_DAYS)
+        deadline = BootDeadline.after(lifetime.total_seconds())
+        expires = datetime.fromtimestamp(deadline.wall_deadline, UTC)
+
+        await DeviceRepository(session).get_or_create_device(device_id)
+        signing_key = await self._get_or_create_signing_key(session)
+        claims = {
+            "sub": system_service.get_hostname(),
+            "iss": "wlanpi-core",
+            "did": device_id,
+            "exp": int(expires.timestamp()),
+            "iat": int(deadline.wall_start),
+            "kid": str(signing_key.id),
+            "jti": secrets.token_hex(16),
+            "bid": deadline.boot_id,
+            "bexp": deadline.boottime_deadline,
+            **oauth_claims,
+        }
+        jwt_token = jwt.encode(
+            header={"alg": "HS256", "kid": str(signing_key.id)},
+            payload=claims,
+            key=signing_key.key,
+        ).decode("utf-8")
+        token_model = Token(
+            token=jwt_token,
+            device_id=device_id,
+            key_id=signing_key.id,
+            expires_at=expires,
+        )
+        session.add(token_model)
+        await session.flush()
+        return jwt_token, token_model
 
     @staticmethod
     def _numeric_claim(payload: dict[str, Any], name: str) -> int | float:

@@ -6,7 +6,7 @@ import hashlib
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -352,16 +352,60 @@ class OAuthRepository(BaseRepository):
         query = select(func.count()).where(OAuthClient.dynamic.is_(True))
         return int((await self._session.execute(query)).scalar_one())
 
+    @staticmethod
+    def _idle_dynamic_clients() -> Select[OAuthClient]:
+        """DCR clients with no unrevoked grant (expired-but-unrevoked counts as live)."""
+        live = select(OAuthGrant.client_id).where(OAuthGrant.revoked.is_(False))
+        return select(OAuthClient).where(
+            OAuthClient.dynamic.is_(True), OAuthClient.client_id.not_in(live)
+        )
+
+    async def idle_dynamic_clients(self, unused_since: datetime) -> list[OAuthClient]:
+        """Return idle DCR clients last used (or created) before unused_since."""
+        query = self._idle_dynamic_clients().where(
+            func.coalesce(OAuthClient.last_used_at, OAuthClient.created_at)
+            < unused_since
+        )
+        return list((await self._session.execute(query)).scalars())
+
+    async def pending_requests_and_codes(
+        self, client_id: str
+    ) -> list[OAuthPendingRequest | OAuthAuthorizationCode]:
+        """Return every pending request and code of client_id."""
+        pending = select(OAuthPendingRequest).where(
+            OAuthPendingRequest.client_id == client_id
+        )
+        codes = select(OAuthAuthorizationCode).where(
+            OAuthAuthorizationCode.client_id == client_id
+        )
+        rows: list[OAuthPendingRequest | OAuthAuthorizationCode] = []
+        rows.extend((await self._session.execute(pending)).scalars())
+        rows.extend((await self._session.execute(codes)).scalars())
+        return rows
+
+    async def all_pending_requests(self) -> list[OAuthPendingRequest]:
+        """Return every pending request."""
+        return list(
+            (await self._session.execute(select(OAuthPendingRequest))).scalars()
+        )
+
+    async def all_codes(self) -> list[OAuthAuthorizationCode]:
+        """Return every authorization code."""
+        query = select(OAuthAuthorizationCode)
+        return list((await self._session.execute(query)).scalars())
+
+    async def all_refresh_tokens(self) -> list[OAuthRefreshToken]:
+        """Return every refresh token row."""
+        return list((await self._session.execute(select(OAuthRefreshToken))).scalars())
+
     async def least_recently_used_idle_client(self) -> OAuthClient | None:
         """Return the DCR client used longest ago with no unrevoked grant.
 
         An expired but unrevoked grant still counts as live, so this never
         needs the clock; cleanup (CORE-8) revokes expired grants.
         """
-        live = select(OAuthGrant.client_id).where(OAuthGrant.revoked.is_(False))
         query = (
-            select(OAuthClient)
-            .where(OAuthClient.dynamic.is_(True), OAuthClient.client_id.not_in(live))
+            self._idle_dynamic_clients()
             .order_by(
                 func.coalesce(OAuthClient.last_used_at, OAuthClient.created_at),
                 OAuthClient.created_at,
@@ -509,7 +553,39 @@ class OAuthRepository(BaseRepository):
         await self._session.execute(
             update(Token).where(Token.id.in_(token_ids)).values(revoked=True)
         )
+        # Retire the family's refresh tokens so a later use counts as reuse.
+        await self._session.execute(
+            update(OAuthRefreshToken)
+            .where(
+                OAuthRefreshToken.grant_id == grant_id,
+                OAuthRefreshToken.rotated_at.is_(None),
+            )
+            .values(rotated_at=datetime.now(UTC))
+        )
         await self._session.flush()
+
+    async def revoke_user_grants(self, username: str) -> int:
+        """Revoke every unrevoked grant of username; return how many."""
+        query = select(OAuthGrant.id).where(
+            OAuthGrant.username == username, OAuthGrant.revoked.is_(False)
+        )
+        grant_ids = list((await self._session.execute(query)).scalars())
+        for grant_id in grant_ids:
+            await self.revoke_grant(grant_id)
+        return len(grant_ids)
+
+    async def get_access_token_link(
+        self, token_value: str
+    ) -> tuple[Token, OAuthGrant] | None:
+        """Return the tokens row and grant of an OAuth access token, or None."""
+        query = (
+            select(Token, OAuthGrant)
+            .join(OAuthAccessToken, OAuthAccessToken.token_id == Token.id)
+            .join(OAuthGrant, OAuthGrant.id == OAuthAccessToken.grant_id)
+            .where(Token.token == token_value)
+        )
+        row = (await self._session.execute(query)).first()
+        return None if row is None else (row[0], row[1])
 
     async def link_access_token(self, grant: OAuthGrant, token: Token) -> None:
         """Record that token (a tokens row) was issued under grant."""

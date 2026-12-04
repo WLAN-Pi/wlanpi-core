@@ -2,7 +2,8 @@ import hashlib
 import logging
 import sys
 import time
-from unittest.mock import MagicMock, mock_open, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, mock_open, patch
 
 import pytest
 from fastapi import HTTPException
@@ -61,8 +62,16 @@ async def _verify(username, password, code, admin=True):
         )
 
 
-async def _change(username, current, new, old_code, change_code, admin=True):
+# The endpoint only reads app.state.db_manager, for revoke_user_grants.
+REQUEST = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_manager=None)))
+
+
+async def _change(
+    username, current, new, old_code, change_code, admin=True, revoke=None
+):
+    revoke = revoke or AsyncMock(return_value=0)
     with (
+        patch("wlanpi_core.api.api_v1.endpoints.auth_api.revoke_user_grants", revoke),
         patch(
             "wlanpi_core.api.api_v1.endpoints.auth_api._pam_authenticate",
             side_effect=[old_code, SUCCESS],
@@ -77,11 +86,12 @@ async def _change(username, current, new, old_code, change_code, admin=True):
         ),
     ):
         return await pam_change_password(
+            REQUEST,
             PAMChangePasswordRequest(
                 username=username,
                 current_password=current,
                 new_password=new,
-            )
+            ),
         )
 
 
@@ -160,9 +170,10 @@ async def test_change_password_same_as_current_is_rejected_before_pam():
         "wlanpi_core.api.api_v1.endpoints.auth_api._pam_authenticate"
     ) as authenticate:
         resp = await pam_change_password(
+            REQUEST,
             PAMChangePasswordRequest(
                 username="wlanpi", current_password="same", new_password="same"
-            )
+            ),
         )
     assert resp.status == "password_rejected"
     authenticate.assert_not_called()
@@ -177,8 +188,28 @@ async def test_verify_pam_config_error_is_503():
 
 @pytest.mark.asyncio
 async def test_change_password_success():
-    resp = await _change("wlanpi", "old", "new", NEW_AUTHTOK_REQD, SUCCESS)
+    revoke = AsyncMock(return_value=2)
+    resp = await _change(
+        "wlanpi", "old", "new", NEW_AUTHTOK_REQD, SUCCESS, revoke=revoke
+    )
     assert resp.status == "success"
+    revoke.assert_awaited_once_with(None, "wlanpi")
+
+
+@pytest.mark.asyncio
+async def test_change_password_success_survives_a_revocation_failure():
+    revoke = AsyncMock(side_effect=OSError("database is locked"))
+    resp = await _change(
+        "wlanpi", "old", "new", NEW_AUTHTOK_REQD, SUCCESS, revoke=revoke
+    )
+    assert resp.status == "success"
+
+
+@pytest.mark.asyncio
+async def test_failed_change_revokes_nothing():
+    revoke = AsyncMock(return_value=0)
+    await _change("wlanpi", "bad", "new", AUTH_ERR, SUCCESS, revoke=revoke)
+    revoke.assert_not_awaited()
 
 
 @pytest.mark.asyncio
