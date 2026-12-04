@@ -125,6 +125,7 @@ Set in `/etc/wlanpi-core/config.env` as `KEY=value` lines. Environment variables
 | `OAUTH_ISSUER` | `https://wlanpi-<last 3 hex digits of the eth0 MAC>.local`; without an eth0 MAC, `https://<system hostname>.local` | Issuer and base of every published URL |
 | `OAUTH_CORE_AUDIENCE` | issuer host on port 31415 | Audience the core API accepts |
 | `OAUTH_MCP_RESOURCE` | issuer host on port 8767, path `/mcp` | Audience for wlanpi-mcp |
+| `OAUTH_ENABLED` | `true` | Master switch. When `false`, the metadata document, `/oauth/register`, `/oauth/token`, `/oauth/revoke` and every `/api/v1/oauth/internal/*` endpoint answer 404 like an unknown path, before authentication or rate limits. Bearer tokens already issued keep working until they expire or are revoked. |
 | `OAUTH_DCR_ENABLED` | `true` | Allow dynamic client registration |
 | `OAUTH_DCR_HTTPS_REDIRECT_ALLOWLIST` | `[]` | JSON list of `https://host[:port]` origins allowed as redirects |
 

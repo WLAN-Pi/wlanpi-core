@@ -103,6 +103,12 @@ class Settings(BaseSettings):
     OAUTH_CORE_AUDIENCE: str = ""
     OAUTH_MCP_RESOURCE: str = ""
     # Dynamic client registration (RFC 7591) at /oauth/register.
+    # Master switch for the OAuth authorization server (plan section 4). When
+    # false, metadata, /oauth/register, /oauth/token, /oauth/revoke and the
+    # internal authorize and grants endpoints answer 404, as if not shipped.
+    # For the staged release order: a core release that reaches devices before
+    # wlanpi-mcp's dedicated user (MCP-0) ships with OAUTH_ENABLED=false.
+    OAUTH_ENABLED: bool = True
     OAUTH_DCR_ENABLED: bool = True
     # https origins (scheme://host[:port]) DCR accepts as redirect URIs.
     OAUTH_DCR_HTTPS_REDIRECT_ALLOWLIST: list[str] = []

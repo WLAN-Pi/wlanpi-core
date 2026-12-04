@@ -114,6 +114,16 @@ async def oauth_http_exception_handler(
     return await http_exception_handler(request, exc)
 
 
+async def require_oauth_enabled() -> None:
+    """Answer 404, as for an unknown path, while OAUTH_ENABLED is false.
+
+    Read per request, and run before authentication and rate limits, so a
+    disabled server reveals nothing and spends no budget.
+    """
+    if not settings.OAUTH_ENABLED:
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 class OAuthRoute(APIRoute):
     """Route class for /oauth/*: every error is an RFC 6749 JSON body, never 422.
 
