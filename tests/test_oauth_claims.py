@@ -20,6 +20,7 @@ from wlanpi_core.asgi import app
 from wlanpi_core.core.config import Settings
 from wlanpi_core.core.database import DatabaseManager
 from wlanpi_core.core.models import SigningKey, Token
+from wlanpi_core.core.repositories import hash_token
 from wlanpi_core.core.token import AUTH_CLOCK_NOT_SET, TokenManager
 
 CORE = "https://wlanpi-abc.local:31415"
@@ -108,11 +109,13 @@ async def _with_aud(manager, aud):
         key = (await session.get(SigningKey, row.key_id)).key
         payload = dict(token_module.jwt.decode(token, key))
         payload["aud"] = aud
-        row.token = token_module.jwt.encode(
+        replacement = token_module.jwt.encode(
             {"alg": "HS256", "kid": str(row.key_id)}, payload, key
         ).decode()
+        # tokens stores only the hash (CORE-0b).
+        row.token_hash = hash_token(replacement)
         await session.commit()
-        return row.token
+        return replacement
 
 
 @pytest.mark.asyncio

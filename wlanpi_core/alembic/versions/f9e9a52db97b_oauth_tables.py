@@ -1,7 +1,7 @@
 """OAuth tables
 
 Revision ID: f9e9a52db97b
-Revises: 6b98c9fd8477
+Revises: c3a5e9f0b1d2
 Create Date: 2026-12-02 00:00:00.000000
 
 New tables only, for the OAuth authorization server. Startup still creates
@@ -20,7 +20,7 @@ import sqlalchemy as sa
 
 
 revision: str = "f9e9a52db97b"
-down_revision: Union[str, None] = "6b98c9fd8477"
+down_revision: Union[str, None] = "c3a5e9f0b1d2"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
