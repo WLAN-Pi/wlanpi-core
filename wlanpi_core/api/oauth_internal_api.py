@@ -7,9 +7,9 @@ the 90/minute API budget with its other pages; see INTERNAL_LIMIT.
 """
 
 from collections.abc import Callable, Coroutine
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -20,7 +20,9 @@ from wlanpi_core.core.oauth import (
     consent_view,
     create_pending_request,
     decide,
+    list_user_grants,
     live_pending_request,
+    revoke_user_grant,
 )
 from wlanpi_core.core.rate_limit import rate_limit
 from wlanpi_core.core.repositories import OAuthRepository
@@ -30,6 +32,7 @@ from wlanpi_core.schemas.oauth import (
     ConsentView,
     DecisionRequest,
     DecisionResponse,
+    GrantList,
     PendingAuthorization,
 )
 
@@ -155,3 +158,43 @@ async def internal_decision(
             return _error(exc)
         await session.commit()
     return DecisionResponse(redirect_url=redirect_url)
+
+
+Username = Annotated[str, Query(min_length=1, max_length=64)]
+
+
+@router.get(
+    "/grants",
+    response_model=GrantList,
+    summary="List a user's connected apps",
+)
+async def internal_list_grants(request: Request, username: Username) -> GrantList:
+    """
+    Return the grants of `username` only, newest first, revoked ones included.
+
+    `last_used` is when an access token was last issued under the grant
+    (sign-in or refresh); `null` if none was.
+    """
+    grants = await list_user_grants(request.app.state.db_manager, username)
+    return GrantList.model_validate({"grants": grants})
+
+
+@router.delete(
+    "/grants/{grant_id}",
+    status_code=204,
+    summary="Revoke one of a user's connected apps",
+    responses={404: {"description": "No such grant for this username"}},
+)
+async def internal_revoke_grant(
+    request: Request, grant_id: int, username: Username
+) -> Response:
+    """
+    Revoke a grant of `username` with its access and refresh tokens.
+
+    Idempotent: a grant that is already revoked answers 204 again. A grant
+    that does not exist, or belongs to another user, answers 404, so one
+    user cannot revoke or probe another's grants.
+    """
+    if not await revoke_user_grant(request.app.state.db_manager, username, grant_id):
+        raise HTTPException(status_code=404, detail="Grant not found")
+    return Response(status_code=204)

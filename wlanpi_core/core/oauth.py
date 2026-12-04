@@ -941,6 +941,48 @@ async def revoke_user_grants(db_manager: DatabaseManager, username: str) -> int:
     return count
 
 
+# --- Connected apps (CORE-9) --------------------------------------------------
+
+
+async def list_user_grants(
+    db_manager: DatabaseManager, username: str
+) -> list[dict[str, Any]]:
+    """Return username's grants for the Connected apps page (field names are its contract)."""
+    async with db_manager.session() as session:
+        rows = await OAuthRepository(session).user_grants(username)
+    return [
+        {
+            "grant_id": grant.id,
+            "client_id": grant.client_id,
+            "client_name": client.client_name if client is not None else None,
+            "is_dynamic": client.dynamic if client is not None else True,
+            "scope": grant.scope,
+            "resources": list(grant.resources),
+            "created_at": grant.created_at,
+            "last_used": last_used,
+            "revoked": grant.revoked,
+        }
+        for grant, client, last_used in rows
+    ]
+
+
+async def revoke_user_grant(
+    db_manager: DatabaseManager, username: str, grant_id: int
+) -> bool:
+    """Revoke one of username's grants with its tokens; False if it is not theirs.
+
+    Revoking an already revoked grant succeeds again (idempotent).
+    """
+    async with db_manager.session() as session:
+        repo = OAuthRepository(session)
+        grant = await repo.get_grant(grant_id)
+        if grant is None or grant.username != username:
+            return False
+        await repo.revoke_grant(grant.id)
+        await session.commit()
+    return True
+
+
 # --- Cleanup (CORE-8, plan 1.5) -----------------------------------------------
 
 DCR_IDLE_LIFETIME = timedelta(days=30)

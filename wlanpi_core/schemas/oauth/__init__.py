@@ -5,6 +5,8 @@ is_dynamic, treats a missing redirectable as true, and turns the decision's
 redirect_url into a 303.
 """
 
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict
 
 
@@ -66,3 +68,23 @@ class DecisionResponse(BaseModel):
     """Where to send the browser, for approval and denial alike."""
 
     redirect_url: str
+
+
+class GrantView(BaseModel):
+    """One connected app of a user, for the WebUI's Connected apps page."""
+
+    grant_id: int
+    client_id: str
+    client_name: str | None
+    is_dynamic: bool
+    scope: str
+    resources: list[str]
+    created_at: datetime
+    last_used: datetime | None
+    revoked: bool
+
+
+class GrantList(BaseModel):
+    """A user's grants, newest first, revoked ones included."""
+
+    grants: list[GrantView]

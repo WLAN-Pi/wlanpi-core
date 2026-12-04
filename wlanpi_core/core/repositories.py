@@ -574,6 +574,33 @@ class OAuthRepository(BaseRepository):
             await self.revoke_grant(grant_id)
         return len(grant_ids)
 
+    async def user_grants(
+        self, username: str
+    ) -> list[tuple[OAuthGrant, OAuthClient | None, datetime | None]]:
+        """Return username's grants, newest first, with client and last token issue.
+
+        The last issue time is the newest access token minted under the
+        grant (login or refresh), which is when the client last used it.
+        """
+        last_issued = (
+            select(
+                OAuthAccessToken.grant_id,
+                func.max(Token.created_at).label("last_used"),
+            )
+            .join(Token, Token.id == OAuthAccessToken.token_id)
+            .group_by(OAuthAccessToken.grant_id)
+            .subquery()
+        )
+        query = (
+            select(OAuthGrant, OAuthClient, last_issued.c.last_used)
+            .outerjoin(OAuthClient, OAuthClient.client_id == OAuthGrant.client_id)
+            .outerjoin(last_issued, last_issued.c.grant_id == OAuthGrant.id)
+            .where(OAuthGrant.username == username)
+            .order_by(OAuthGrant.created_at.desc(), OAuthGrant.id.desc())
+        )
+        rows = (await self._session.execute(query)).all()
+        return [(row[0], row[1], row[2]) for row in rows]
+
     async def get_access_token_link(
         self, token_value: str
     ) -> tuple[Token, OAuthGrant] | None:

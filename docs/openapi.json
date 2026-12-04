@@ -4305,6 +4305,137 @@
         }
       }
     },
+    "/api/v1/oauth/internal/grants": {
+      "get": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "List a user's connected apps",
+        "description": "Return the grants of `username` only, newest first, revoked ones included.\n\n`last_used` is when an access token was last issued under the grant\n(sign-in or refresh); `null` if none was.",
+        "operationId": "internal_list_grants_api_v1_oauth_internal_grants_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "username",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "title": "Username"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Not localhost, or not the WebUI's token"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/oauth/internal/grants/{grant_id}": {
+      "delete": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Revoke one of a user's connected apps",
+        "description": "Revoke a grant of `username` with its access and refresh tokens.\n\nIdempotent: a grant that is already revoked answers 204 again. A grant\nthat does not exist, or belongs to another user, answers 404, so one\nuser cannot revoke or probe another's grants.",
+        "operationId": "internal_revoke_grant_api_v1_oauth_internal_grants__grant_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "grant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Grant Id"
+            }
+          },
+          {
+            "name": "username",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "title": "Username"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Not localhost, or not the WebUI's token"
+          },
+          "404": {
+            "description": "No such grant for this username"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/.well-known/oauth-authorization-server": {
       "get": {
         "tags": [
@@ -5452,6 +5583,96 @@
         ],
         "title": "Files",
         "description": "Profiled clients and daily session reports."
+      },
+      "GrantList": {
+        "properties": {
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/GrantView"
+            },
+            "type": "array",
+            "title": "Grants"
+          }
+        },
+        "type": "object",
+        "required": [
+          "grants"
+        ],
+        "title": "GrantList",
+        "description": "A user's grants, newest first, revoked ones included."
+      },
+      "GrantView": {
+        "properties": {
+          "grant_id": {
+            "type": "integer",
+            "title": "Grant Id"
+          },
+          "client_id": {
+            "type": "string",
+            "title": "Client Id"
+          },
+          "client_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Name"
+          },
+          "is_dynamic": {
+            "type": "boolean",
+            "title": "Is Dynamic"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "resources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resources"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "last_used": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used"
+          },
+          "revoked": {
+            "type": "boolean",
+            "title": "Revoked"
+          }
+        },
+        "type": "object",
+        "required": [
+          "grant_id",
+          "client_id",
+          "client_name",
+          "is_dynamic",
+          "scope",
+          "resources",
+          "created_at",
+          "last_used",
+          "revoked"
+        ],
+        "title": "GrantView",
+        "description": "One connected app of a user, for the WebUI's Connected apps page."
       },
       "HTTPValidationError": {
         "properties": {
