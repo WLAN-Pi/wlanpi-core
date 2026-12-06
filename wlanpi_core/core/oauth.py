@@ -250,6 +250,17 @@ def _validate_subset(
     return list(dict.fromkeys(value))
 
 
+def _issued_grant_types(metadata: dict[str, Any]) -> list[str]:
+    """Validate the requested grant_types and return the ones the server issues.
+
+    Core stores no per-client grant types, so every client receives a refresh
+    token at code exchange and can use it. RFC 7591 section 3.2.1 lets the
+    server replace requested metadata, so the response reports both types.
+    """
+    _validate_subset(metadata, "grant_types", GRANT_TYPES, list(GRANT_TYPES))
+    return list(GRANT_TYPES)
+
+
 def parse_registration(body: bytes) -> dict[str, Any]:
     """Validate an RFC 7591 registration body for a public client.
 
@@ -287,9 +298,7 @@ def parse_registration(body: bytes) -> dict[str, Any]:
     return {
         "redirect_uris": [validate_redirect_uri(uri) for uri in redirect_uris],
         "client_name": _validate_client_name(metadata.get("client_name")),
-        "grant_types": _validate_subset(
-            metadata, "grant_types", GRANT_TYPES, ["authorization_code"]
-        ),
+        "grant_types": _issued_grant_types(metadata),
         "response_types": _validate_subset(
             metadata, "response_types", RESPONSE_TYPES, ["code"]
         ),

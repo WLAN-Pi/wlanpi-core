@@ -104,11 +104,20 @@ def test_localhost_callback_registers_a_public_client(server):
     assert body["redirect_uris"] == [CALLBACK]
     assert body["client_name"] == "opencode"
     assert body["token_endpoint_auth_method"] == "none"
-    assert body["grant_types"] == ["authorization_code"]
+    assert body["grant_types"] == ["authorization_code", "refresh_token"]
     assert resp.headers["Cache-Control"] == "no-store"
     stored = _run(server, lambda repo: repo.get_client(body["client_id"]))
     assert stored.redirect_uris == [CALLBACK]
     assert stored.dynamic is True
+
+
+def test_requested_grant_types_are_replaced_by_what_the_server_issues(server):
+    body = {"redirect_uris": [CALLBACK], "grant_types": ["authorization_code"]}
+
+    resp = _register(server, body)
+
+    assert resp.status_code == 201
+    assert resp.json()["grant_types"] == ["authorization_code", "refresh_token"]
 
 
 @pytest.mark.parametrize(
