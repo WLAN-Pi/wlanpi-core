@@ -13,12 +13,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from sqlalchemy.exc import OperationalError
 
 from wlanpi_core.core.auth import verify_local_auth
 from wlanpi_core.core.oauth import (
+    BUSY,
     AuthorizeError,
     consent_view,
     create_pending_request,
+    database_is_busy,
     decide,
     list_user_grants,
     live_pending_request,
@@ -64,6 +67,14 @@ class InternalOAuthRoute(APIRoute):
                 return await handler(request)
             except RequestValidationError:
                 return _error(AuthorizeError("invalid_request", "Malformed request"))
+            except OperationalError as exc:
+                if not database_is_busy(exc):
+                    raise
+                return JSONResponse(
+                    status_code=BUSY.status_code,
+                    content=AuthorizeError(BUSY.error, BUSY.description).body(),
+                    headers=BUSY.headers,
+                )
 
         return internal_handler
 

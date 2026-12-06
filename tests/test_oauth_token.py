@@ -2,6 +2,7 @@
 
 import base64
 import json
+import sqlite3
 from functools import partial
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -9,7 +10,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
+import wlanpi_core.api.oauth_api as oauth_api_module
 import wlanpi_core.core.config as config_module
 import wlanpi_core.core.database as database_module
 import wlanpi_core.core.oauth as oauth_module
@@ -347,6 +350,22 @@ def test_code_after_reboot_before_ntp_is_503(live, clocks):
 )
 def test_request_mismatches(live, override, error):
     _error(_token(live, _form(_code(live), **override)), error)
+
+
+def test_lock_wait_timeout_is_503_not_500(live, monkeypatch):
+    async def _busy(*args, **kwargs):
+        raise OperationalError(
+            "INSERT", {}, sqlite3.OperationalError("database is locked")
+        )
+
+    monkeypatch.setattr(oauth_api_module, "exchange_token", _busy)
+
+    resp = _token(live, {"grant_type": "authorization_code"})
+
+    assert resp.status_code == 503
+    assert resp.json()["error"] == "temporarily_unavailable"
+    assert resp.headers["Retry-After"] == "1"
+    assert resp.headers["Cache-Control"] == "no-store"
 
 
 def test_unknown_client_is_401_invalid_client(live):

@@ -4,6 +4,7 @@ The response shapes asserted here are the WebUI's contract
 (wlanpi-webui feature/oauth).
 """
 
+import sqlite3
 from functools import partial
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -12,7 +13,9 @@ import pytest
 from fastapi.testclient import TestClient
 from limits import parse
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 
+import wlanpi_core.api.oauth_internal_api as internal_api_module
 import wlanpi_core.core.config as config_module
 import wlanpi_core.core.database as database_module
 import wlanpi_core.core.oauth as oauth_module
@@ -332,6 +335,22 @@ def test_internal_routes_have_their_own_budget(live):
 
 
 # --- RFC 6749 4.1.2.1 validation order -------------------------------------
+
+
+def test_lock_wait_timeout_is_503_not_500(live, monkeypatch):
+    async def _busy(*args, **kwargs):
+        raise OperationalError(
+            "INSERT", {}, sqlite3.OperationalError("database is locked")
+        )
+
+    monkeypatch.setattr(internal_api_module, "create_pending_request", _busy)
+
+    resp = _authorize(live)
+
+    assert resp.status_code == 503
+    assert resp.json()["error"] == "temporarily_unavailable"
+    assert resp.json()["redirectable"] is False
+    assert resp.headers["Retry-After"] == "1"
 
 
 def test_unknown_client_is_not_redirected(live):

@@ -33,6 +33,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -85,6 +86,20 @@ class OAuthError(Exception):
         # invalid_client answers 401, and no other error does.
         self.status_code = 401 if error == "invalid_client" else status_code
         self.headers = headers or {}
+
+
+# SQLite gave up waiting for the write lock: too many writers at once.
+BUSY = OAuthError(
+    "temporarily_unavailable",
+    "The server is busy; try again",
+    status_code=503,
+    headers={"Retry-After": "1"},
+)
+
+
+def database_is_busy(exc: OperationalError) -> bool:
+    """Return whether exc is SQLite's lock wait timing out, not a real fault."""
+    return "database is locked" in str(exc.orig)
 
 
 def oauth_error_response(exc: OAuthError) -> JSONResponse:
@@ -153,6 +168,10 @@ class OAuthRoute(APIRoute):
                 )
             except HTTPException as exc:
                 return oauth_error_response(_from_http_exception(exc))
+            except OperationalError as exc:
+                if not database_is_busy(exc):
+                    raise
+                return oauth_error_response(BUSY)
 
         return oauth_handler
 
@@ -344,9 +363,7 @@ async def register_dynamic_client(
     """
 
     async def _register(session: AsyncSession) -> dict[str, Any]:
-        return {
-            "client_id": await register_client(OAuthRepository(session), metadata)
-        }
+        return {"client_id": await register_client(OAuthRepository(session), metadata)}
 
     return str((await _write_transaction(db_manager, _register))["client_id"])
 
