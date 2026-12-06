@@ -165,6 +165,9 @@ def authorization_server_metadata() -> dict[str, Any]:
         "token_endpoint_auth_methods_supported": ["none"],
         "revocation_endpoint_auth_methods_supported": ["none"],
         "scopes_supported": [SCOPE],
+        # RFC 9207 section 3: every authorization response carries iss
+        # (client_redirect_url), equal to the issuer above.
+        "authorization_response_iss_parameter_supported": True,
     }
     if settings.OAUTH_DCR_ENABLED:
         metadata["registration_endpoint"] = f"{issuer}/oauth/register"

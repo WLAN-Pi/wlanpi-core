@@ -90,6 +90,7 @@ def test_metadata_lists_the_issuer_endpoints(server):
         "token_endpoint_auth_methods_supported": ["none"],
         "revocation_endpoint_auth_methods_supported": ["none"],
         "scopes_supported": ["wlanpi"],
+        "authorization_response_iss_parameter_supported": True,
     }
     assert "evil.example" not in resp.text
 

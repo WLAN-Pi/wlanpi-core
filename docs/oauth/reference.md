@@ -32,7 +32,8 @@ Every URL is built from `OAUTH_ISSUER`, never from the request's `Host` header.
   "code_challenge_methods_supported": ["S256"],
   "token_endpoint_auth_methods_supported": ["none"],
   "revocation_endpoint_auth_methods_supported": ["none"],
-  "scopes_supported": ["wlanpi"]
+  "scopes_supported": ["wlanpi"],
+  "authorization_response_iss_parameter_supported": true
 }
 ```
 
@@ -60,7 +61,7 @@ Sent to the WebUI, which posts it to core. An unknown client or an unregistered 
 | `resource` | Zero or more of the two audiences below (else `invalid_target`). Omitted means both, and the MCP resource implies the core API, so only `resource=<core API>` alone narrows the grant ([deviations](deviations.md)). |
 | `state` | Returned unchanged; up to 1024 characters |
 
-Resources are compared after normalizing: scheme and host lowercased, default port dropped, trailing slashes removed. A successful redirect carries `code`, `state` and `iss`.
+Resources are compared after normalizing: scheme and host lowercased, default port dropped, trailing slashes removed. A successful redirect carries `code`, `state` and `iss`. `authorization_response_iss_parameter_supported: true` in the metadata tells clients that every redirect, error redirects and denials included, carries `iss` equal to the metadata `issuer` (RFC 9207 sections 2 and 3).
 
 ### Token endpoint
 

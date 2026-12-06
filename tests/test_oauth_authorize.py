@@ -303,6 +303,7 @@ def test_deny_returns_redirect_url_with_access_denied(live):
     query = _query(resp.json()["redirect_url"])
     assert query["error"] == "access_denied"
     assert query["state"] == "xyz"
+    assert query["iss"] == ISSUER
     assert "code" not in query
 
 
@@ -517,7 +518,9 @@ def test_inactive_or_non_sudo_account_gets_access_denied(live, account, status):
     resp = _decide(live, request_id)
 
     assert resp.status_code == 200
-    assert _query(resp.json()["redirect_url"])["error"] == "access_denied"
+    query = _query(resp.json()["redirect_url"])
+    assert query["error"] == "access_denied"
+    assert query["iss"] == ISSUER
     assert _rows(live, OAuthAuthorizationCode) == 0
 
 
@@ -542,3 +545,20 @@ def test_code_is_hashed_and_bound_to_the_request(live, clocks):
     assert row.boot_id == "boot-a"
     assert row.boottime_deadline == clocks["boottime"] + 60
     assert client.last_used_at is not None
+
+
+def test_every_redirected_response_carries_the_metadata_issuer(live):
+    """RFC 9207 section 2.3: iss equals the metadata issuer, success or error."""
+    metadata = live.client.get("/.well-known/oauth-authorization-server").json()
+    assert metadata["authorization_response_iss_parameter_supported"] is True
+
+    approved = _decide(live, _authorize(live).json()["request_id"])
+    denied = _decide(live, _authorize(live).json()["request_id"], approve=False)
+    invalid = _authorize(live, response_type="token").json()
+
+    for url in (
+        approved.json()["redirect_url"],
+        denied.json()["redirect_url"],
+        invalid["redirect_url"],
+    ):
+        assert _query(url)["iss"] == metadata["issuer"]
