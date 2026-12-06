@@ -537,6 +537,16 @@ class TokenManager:
             except (JoseError, JWTError, SecurityInitError) as exc:
                 return TokenValidationResult(is_valid=False, error=str(exc))
 
+            if payload.get("gid") is not None:
+                from wlanpi_core.core.oauth import (  # oauth imports token
+                    grant_still_allowed,
+                )
+
+                if not await grant_still_allowed(session, payload["gid"]):
+                    return TokenValidationResult(
+                        is_valid=False, error="Account can no longer authorize"
+                    )
+
             return TokenValidationResult(
                 is_valid=True,
                 payload=payload,

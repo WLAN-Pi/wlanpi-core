@@ -49,6 +49,7 @@ from wlanpi_core.core.models import (
 )
 from wlanpi_core.core.repositories import OAuthRepository
 from wlanpi_core.core.token import AUTH_CLOCK_NOT_SET, BootDeadline, JWTError
+from wlanpi_core.schemas.auth import PAMAccountResponse
 from wlanpi_core.services.pam_service import _account_status
 
 log = get_logger(__name__)
@@ -893,13 +894,48 @@ def _check_scope(raw: str | None, granted: str) -> None:
         raise OAuthError("invalid_scope", "scope exceeds the grant")
 
 
-async def _account_still_allowed(grant: OAuthGrant) -> bool:
-    account = await asyncio.to_thread(_account_status, grant.username)
+def _account_allows(account: PAMAccountResponse, grant: OAuthGrant) -> bool:
     return bool(
         account.active
         and account.password_fingerprint
         and account.password_fingerprint == grant.password_fingerprint
     )
+
+
+async def _account_still_allowed(grant: OAuthGrant) -> bool:
+    account = await asyncio.to_thread(_account_status, grant.username)
+    return _account_allows(account, grant)
+
+
+# An access token is checked against its account on use, so a deleted, locked
+# or de-sudoed account loses access within this many seconds, not at the next
+# refresh. The cache keeps /etc/shadow from being read on every request.
+ACCOUNT_CHECK_TTL_S = 30
+_account_checks: dict[str, tuple[float, PAMAccountResponse]] = {}
+
+
+async def grant_still_allowed(session: AsyncSession, grant_id: int) -> bool:
+    """Return whether an access token of this grant may still be used.
+
+    TokenManager.verify_token calls this for every OAuth access token. A
+    grant whose account no longer passes (see _account_still_allowed) is
+    revoked here, with its tokens, as a failed refresh would do.
+    """
+    repo = OAuthRepository(session)
+    grant = await repo.get_grant(grant_id)
+    if grant is None or grant.revoked:
+        return False
+    checked = _account_checks.get(grant.username)
+    if checked is None or time.monotonic() - checked[0] >= ACCOUNT_CHECK_TTL_S:
+        account = await asyncio.to_thread(_account_status, grant.username)
+        checked = (time.monotonic(), account)
+        _account_checks[grant.username] = checked
+    if _account_allows(checked[1], grant):
+        return True
+    log.info("OAuth grant %s revoked: account changed", grant.id)
+    await repo.revoke_grant(grant.id)
+    await session.commit()
+    return False
 
 
 async def _refresh(

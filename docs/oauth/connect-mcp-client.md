@@ -91,7 +91,7 @@ wlanpi-mcp logout --core https://wlanpi-<name>.local
 
 - Access tokens last 1 hour. A client that sends its refresh token gets a new access token without asking you.
 - A sign-in lasts up to 90 days. A refresh token lasts 30 days from its last use.
-- Changing your password in the WebUI revokes your grants. Changing it over SSH, removing the account from `sudo`, or locking the account revokes the grant at the next refresh attempt; an access token already issued stays valid until then, or until it expires after 1 hour.
+- Changing your password in the WebUI revokes your grants at once. Changing it over SSH, removing the account from `sudo`, locking it or deleting it revokes the grant the next time the client uses its access token or refresh token. Core checks the account at most every 30 seconds, so an access token can work for up to 30 seconds after the change.
 - To disconnect one client, revoke it on the WebUI's **Connected apps** page.
 - After a reboot, while the clock is behind the time recorded at sign-in, token requests answer 503 `AUTH_CLOCK_NOT_SET` and nothing is revoked.
 

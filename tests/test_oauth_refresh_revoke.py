@@ -58,6 +58,7 @@ def account(monkeypatch):
     """Pin what _account_status reports; tests change it."""
     state = {"status": PAMAccountResponse(active=True, password_fingerprint="fp1")}
     monkeypatch.setattr(oauth_module, "_account_status", lambda _: state["status"])
+    monkeypatch.setattr(oauth_module, "_account_checks", {})
     return state
 
 
@@ -339,6 +340,31 @@ def test_account_change_revokes_on_next_refresh(live, account, status):
     assert _grant_revoked(live)
     assert _api(live, tokens["access_token"]) == 401
     account["status"] = PAMAccountResponse(active=True, password_fingerprint="fp1")
+    _error(_refresh(live, tokens["refresh_token"]), "invalid_grant")
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        PAMAccountResponse(active=False, password_fingerprint="fp1"),
+        PAMAccountResponse(active=False, password_fingerprint=None),
+        PAMAccountResponse(active=True, password_fingerprint="fp2"),
+    ],
+    ids=["sudo-removed-or-locked", "missing", "password-changed"],
+)
+def test_account_change_ends_the_access_token_without_a_refresh(
+    live, account, status, monkeypatch
+):
+    tokens = _login(live)
+    assert _api(live, tokens["access_token"]) == 200
+    account["status"] = status
+
+    # Within the cache lifetime the last account check still stands.
+    assert _api(live, tokens["access_token"]) == 200
+    monkeypatch.setattr(oauth_module, "ACCOUNT_CHECK_TTL_S", 0)
+
+    assert _api(live, tokens["access_token"]) == 401
+    assert _grant_revoked(live)
     _error(_refresh(live, tokens["refresh_token"]), "invalid_grant")
 
 

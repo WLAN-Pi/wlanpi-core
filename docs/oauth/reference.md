@@ -4,7 +4,7 @@ wlanpi-core is the OAuth authorization server for WLAN Pi MCP clients. The WebUI
 
 ## Public endpoints
 
-In the wlanpi-webui `feature/oauth` branch, nginx on port 443 forwards these paths to core. Errors are RFC 6749 bodies, `{"error": "...", "error_description": "..."}`, with `Cache-Control: no-store` and `Pragma: no-cache`. The status is 400, except 401 for `invalid_client`, 404 for an unknown path under `/oauth/`, and 429 for a rate limit. These endpoints never answer 422.
+In the wlanpi-webui `feature/oauth` branch, nginx on port 443 forwards these paths to core. Errors are RFC 6749 bodies, `{"error": "...", "error_description": "..."}`, with `Cache-Control: no-store` and `Pragma: no-cache`. The status is 400, except 401 for `invalid_client`, 404 for an unknown path under `/oauth/`, 429 for a rate limit, and 503 with `Retry-After` when too many requests write at once. These endpoints never answer 422.
 
 When the clock is not set yet after a reboot, `/oauth/token` answers `503 {"error": "AUTH_CLOCK_NOT_SET", "error_description": "NTP needs set; cannot proceed"}` with the same headers as every other error. Branch on `error`, and retry later. Bearer-authenticated API calls outside `/oauth/` keep core's shared form of that answer, which has `message` instead of `error_description`.
 

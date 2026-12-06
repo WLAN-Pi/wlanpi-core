@@ -1,11 +1,13 @@
 """Internal Connected apps endpoints: list and revoke a user's grants."""
 
+from functools import partial
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tests import test_oauth_refresh_revoke as core8
+from tests.conftest import store_oauth_grant
 from wlanpi_core.asgi import app
 from wlanpi_core.core.auth import PAM_CLIENT_DEVICE_ID
 
@@ -159,6 +161,7 @@ def test_wrong_bearer_is_403(live, caller):
 
 
 def test_oauth_token_minted_for_the_webui_device_is_403(live):
+    live.client.portal.call(partial(store_oauth_grant, live.db, 1, "dcr-1"))
     token = live.client.portal.call(
         lambda: app.state.token_manager.create_token(
             PAM_CLIENT_DEVICE_ID,
@@ -191,9 +194,11 @@ def test_non_localhost_is_403(live):
     )
 
 
-def test_grants_routes_skip_the_per_device_budget(live):
-    for _ in range(91):
-        live.client.get("/api/v1/auth/whoami", headers=live.webui)
-    assert live.client.get("/api/v1/auth/whoami", headers=live.webui).status_code == 429
+def test_webui_api_calls_do_not_use_up_the_grants_routes(live):
+    for _ in range(95):
+        assert (
+            live.client.get("/api/v1/auth/whoami", headers=live.webui).status_code
+            == 200
+        )
 
     assert _list(live).status_code == 200

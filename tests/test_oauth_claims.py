@@ -15,6 +15,7 @@ from starlette.websockets import WebSocketDisconnect
 import wlanpi_core.core.config as config_module
 import wlanpi_core.core.database as database_module
 import wlanpi_core.core.token as token_module
+from tests.conftest import store_oauth_grant
 from wlanpi_core.api.api_v1.endpoints.streaming_api import WS_AUTH_CLOSE_CODE
 from wlanpi_core.asgi import app
 from wlanpi_core.core.config import Settings
@@ -54,6 +55,7 @@ async def manager(tmp_path, monkeypatch):
     monkeypatch.setattr(database_module, "DATABASE_PATH", str(tmp_path))
     db = DatabaseManager(database_url=f"sqlite+aiosqlite:///{tmp_path / 'tokens.db'}")
     await db.initialize_models()
+    await store_oauth_grant(db, 7)
     yield TokenManager(SimpleNamespace(db_manager=db))
     await db.cleanup()
 
@@ -144,6 +146,7 @@ def live(tmp_path, monkeypatch):
             database_url=f"sqlite+aiosqlite:///{tmp_path / 'tokens.db'}"
         )
         await db.initialize_models()
+        await store_oauth_grant(db, 7)
         return db
 
     with (

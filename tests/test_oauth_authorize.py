@@ -20,6 +20,7 @@ import wlanpi_core.core.config as config_module
 import wlanpi_core.core.database as database_module
 import wlanpi_core.core.oauth as oauth_module
 import wlanpi_core.core.token as token_module
+from tests.conftest import store_oauth_grant
 from wlanpi_core.api.oauth_internal_api import INTERNAL_LIMIT
 from wlanpi_core.asgi import app
 from wlanpi_core.core.auth import PAM_CLIENT_DEVICE_ID
@@ -59,6 +60,7 @@ def account(monkeypatch):
     """Pin what _account_status reports; tests change it."""
     state = {"status": PAMAccountResponse(active=True, password_fingerprint="fp1")}
     monkeypatch.setattr(oauth_module, "_account_status", lambda _: state["status"])
+    monkeypatch.setattr(oauth_module, "_account_checks", {})
     return state
 
 
@@ -191,6 +193,7 @@ def test_bearer_for_another_device_is_403(live):
 
 
 def test_oauth_token_with_cid_is_403_even_as_webui(live):
+    live.client.portal.call(partial(store_oauth_grant, live.db, 1, "dcr-1"))
     token = live.mint(
         PAM_CLIENT_DEVICE_ID,
         audience=[CORE],

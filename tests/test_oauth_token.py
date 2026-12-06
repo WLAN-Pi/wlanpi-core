@@ -60,6 +60,7 @@ def account(monkeypatch):
     """Pin what _account_status reports; tests change it."""
     state = {"status": PAMAccountResponse(active=True, password_fingerprint="fp1")}
     monkeypatch.setattr(oauth_module, "_account_status", lambda _: state["status"])
+    monkeypatch.setattr(oauth_module, "_account_checks", {})
     return state
 
 

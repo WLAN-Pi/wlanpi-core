@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 import wlanpi_core.core.database as database_module
 import wlanpi_core.core.token as token_module
+from tests.conftest import store_oauth_grant
 from wlanpi_core.asgi import app
 from wlanpi_core.core.database import DatabaseManager
 from wlanpi_core.core.token import TokenManager
@@ -40,6 +41,7 @@ def live(tmp_path, monkeypatch, clocks):
             database_url=f"sqlite+aiosqlite:///{tmp_path / 'tokens.db'}"
         )
         await db.initialize_models()
+        await store_oauth_grant(db, 7)
         return db
 
     with TestClient(app) as client:

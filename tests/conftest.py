@@ -39,6 +39,44 @@ def _fresh_rate_limits():
 
 
 @pytest.fixture(autouse=True)
+def _oauth_account_is_active(monkeypatch):
+    """Report an active account for OAuth checks; the test host has no such user.
+
+    Token verification checks an OAuth token's account. Test modules that
+    change the account pin their own status on top of this.
+    """
+    import wlanpi_core.core.oauth as oauth_module
+    from wlanpi_core.schemas.auth import PAMAccountResponse
+
+    status = PAMAccountResponse(active=True, password_fingerprint="fp1")
+    monkeypatch.setattr(oauth_module, "_account_status", lambda _: status)
+    monkeypatch.setattr(oauth_module, "_account_checks", {})
+
+
+async def store_oauth_grant(
+    db: Any, grant_id: int, client_id: str = "client-1", username: str = "wlanpi"
+) -> None:
+    """Store the live grant a hand-minted OAuth token (grant_id=...) points at."""
+    from wlanpi_core.core.models import OAuthClient, OAuthGrant
+    from wlanpi_core.core.token import BootDeadline
+
+    async with db.session() as session:
+        if await session.get(OAuthClient, client_id) is None:
+            session.add(OAuthClient(client_id=client_id, redirect_uris=[]))
+        grant = OAuthGrant(
+            id=grant_id,
+            username=username,
+            client_id=client_id,
+            scope="wlanpi",
+            resources=[],
+            password_fingerprint="fp1",
+        )
+        grant.set_deadline(BootDeadline("boot-a", 1e12, 0.0, 1e12))
+        session.add(grant)
+        await session.commit()
+
+
+@pytest.fixture(autouse=True)
 def mock_app_initialization(monkeypatch):
     """Bypass filesystem-dependent startup in CI and local pytest."""
 
