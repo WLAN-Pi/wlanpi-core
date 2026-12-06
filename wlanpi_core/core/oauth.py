@@ -976,27 +976,31 @@ async def revoke_token(db_manager: DatabaseManager, form: dict[str, str]) -> Non
     """Revoke a refresh or access token (RFC 7009); unknown tokens are ignored.
 
     A refresh token revokes its whole grant; an OAuth access token revokes
-    only itself. When client_id is sent and the token belongs to another
-    client, nothing happens. Legacy (non-OAuth) tokens are not touched.
+    only itself. The client must identify itself (RFC 7009 section 2.1): a
+    token that belongs to another client is left alone. Legacy (non-OAuth)
+    tokens are not touched.
 
     Raises:
-        OAuthError: invalid_request when token is missing.
+        OAuthError: invalid_request when token or client_id is missing,
+            invalid_client when client_id is not registered.
     """
     token = _required(form, "token")
-    client_id = form.get("client_id")
+    client_id = _required(form, "client_id")
 
     async def _revoke(session: AsyncSession) -> dict[str, Any]:
         repo = OAuthRepository(session)
+        if await repo.get_client(client_id) is None:
+            raise OAuthError("invalid_client", "Unknown client")
         refresh = await repo.get_refresh_token(token)
         if refresh is not None:
             grant = await repo.get_grant(refresh.grant_id)
-            if grant is not None and client_id in (None, grant.client_id):
+            if grant is not None and grant.client_id == client_id:
                 await repo.revoke_grant(grant.id)
             return {}
         link = await repo.get_access_token_link(token)
         if link is not None:
             token_row, grant = link
-            if client_id in (None, grant.client_id):
+            if grant.client_id == client_id:
                 token_row.revoked = True
         return {}
 

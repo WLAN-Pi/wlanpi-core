@@ -133,6 +133,7 @@ async def oauth_token(request: Request) -> JSONResponse:
     ],
     responses={
         400: OAUTH_ERROR_RESPONSE,
+        401: {"description": "invalid_client: unknown client_id"},
         429: {"description": "Rate limit (30 per minute per address)"},
     },
 )
@@ -140,10 +141,12 @@ async def oauth_revoke(request: Request) -> Response:
     """
     Revoke a token; the answer is 200 whether or not the token was known.
 
-    Send `application/x-www-form-urlencoded` with `token` and optionally
-    `token_type_hint` and `client_id`. A refresh token revokes its whole
+    Send `application/x-www-form-urlencoded` with `token` and `client_id`,
+    and optionally `token_type_hint`. A refresh token revokes its whole
     grant, with every access token issued under it. An access token revokes
-    only itself. A token belonging to another `client_id` is left alone.
+    only itself. A token belonging to another `client_id` is left alone. A
+    missing `client_id` is `invalid_request` and an unregistered one is
+    `invalid_client`.
     """
     form = parse_token_form(request.headers.get("Content-Type"), await request.body())
     await revoke_token(request.app.state.db_manager, form)

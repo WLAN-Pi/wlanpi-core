@@ -153,8 +153,10 @@ def _refresh(live, refresh_token, client_id="dcr-1", **extra):
     return _post(live, "/oauth/token", form)
 
 
-def _revoke(live, token, **extra):
-    return _post(live, "/oauth/revoke", {"token": token, **extra})
+def _revoke(live, token, client_id="dcr-1", **extra):
+    return _post(
+        live, "/oauth/revoke", {"token": token, "client_id": client_id, **extra}
+    )
 
 
 def _api(live, access_token):
@@ -437,11 +439,33 @@ def test_revoke_twice_is_still_200(live):
 
 @pytest.mark.parametrize(
     "body",
-    ["token=a&token=b", "client_id=dcr-1", ""],
-    ids=["duplicate", "missing-token", "empty"],
+    ["token=a&token=b&client_id=dcr-1", "client_id=dcr-1", "token=a", ""],
+    ids=["duplicate", "missing-token", "missing-client", "empty"],
 )
 def test_malformed_revoke_is_invalid_request(live, body):
     _error(_post(live, "/oauth/revoke", body), "invalid_request")
+
+
+def test_revoke_without_client_id_leaves_the_grant(live):
+    tokens = _login(live)
+
+    _error(
+        _post(live, "/oauth/revoke", {"token": tokens["refresh_token"]}),
+        "invalid_request",
+    )
+
+    assert not _grant_revoked(live)
+    assert _api(live, tokens["access_token"]) == 200
+
+
+def test_revoke_by_an_unregistered_client_is_invalid_client(live):
+    tokens = _login(live)
+
+    resp = _revoke(live, tokens["refresh_token"], client_id="nobody")
+
+    assert resp.status_code == 401
+    assert resp.json()["error"] == "invalid_client"
+    assert not _grant_revoked(live)
 
 
 def test_revoke_json_body_is_400_not_422(live):

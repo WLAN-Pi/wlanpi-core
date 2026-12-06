@@ -17,7 +17,7 @@ PUBLIC = [
     ("GET", "/.well-known/oauth-authorization-server", None),
     ("POST", "/oauth/register", None),
     ("POST", "/oauth/token", "grant_type=refresh_token&refresh_token=x&client_id=x"),
-    ("POST", "/oauth/revoke", "token=x"),
+    ("POST", "/oauth/revoke", "token=x&client_id=x"),
 ]
 INTERNAL_ROUTES = [
     ("POST", f"{INTERNAL}/authorize", None),

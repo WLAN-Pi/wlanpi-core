@@ -85,7 +85,7 @@ Response:
 
 ### Revocation
 
-Body: `token`, optional `token_type_hint` and `client_id`. A refresh token revokes its grant with every token issued under it; an access token revokes only itself. Unknown tokens, tokens of another `client_id` and legacy (non-OAuth) tokens are left alone. The answer is always 200.
+Body: `token` and `client_id`, optional `token_type_hint`. A refresh token revokes its grant with every token issued under it; an access token revokes only itself. Unknown tokens, tokens of another `client_id` and legacy (non-OAuth) tokens are left alone, and the answer is 200. A missing `client_id` is 400 `invalid_request`; an unregistered one is 401 `invalid_client`.
 
 ## Tokens
 
