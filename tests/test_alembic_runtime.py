@@ -135,6 +135,42 @@ async def test_legacy_database_is_stamped_at_baseline_then_upgraded(tmp_path):
     assert rows == ["legacy"]
 
 
+async def test_downgrade_to_baseline_restores_the_schema_old_builds_read(tmp_path):
+    url = _db_url(tmp_path)
+    engine = create_async_engine(url)
+    try:
+        await migrations.upgrade_database(engine)
+    finally:
+        await engine.dispose()
+    db_path = _db_path(url)
+
+    migrations.downgrade_to_baseline(str(db_path))
+
+    assert _alembic_version(db_path) == migrations.BASELINE_REVISION
+    assert not {name for name in _table_names(db_path) if name.startswith("oauth_")}
+    check = sa.create_engine(f"sqlite:///{db_path}")
+    try:
+        columns = {column["name"] for column in sa.inspect(check).get_columns("tokens")}
+    finally:
+        check.dispose()
+    assert "token" in columns
+    assert "token_hash" not in columns
+
+
+def test_downgrade_to_baseline_leaves_a_database_without_a_revision(tmp_path):
+    db_path = tmp_path / "tokens.db"
+    sync_engine = sa.create_engine(f"sqlite:///{db_path}")
+    try:
+        with sync_engine.begin() as conn:
+            conn.execute(sa.text("CREATE TABLE tokens (token TEXT)"))
+    finally:
+        sync_engine.dispose()
+
+    migrations.downgrade_to_baseline(str(db_path))
+
+    assert _table_names(db_path) == {"tokens"}
+
+
 @pytest.mark.parametrize(
     "missing",
     [

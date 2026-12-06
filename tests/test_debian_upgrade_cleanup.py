@@ -6,6 +6,7 @@ These tests run the script's cleanup function against a fake virtualenv.
 """
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -74,3 +75,64 @@ def test_preinst_runs_the_cleanup_only_on_upgrade():
 
 def test_sniffio_is_still_shipped():
     assert re.search(r"^sniffio==", REQUIREMENTS.read_text(), re.M)
+
+
+def _downgrade_hook(tmp_path, installed: str, incoming: str, python_exit: int = 0):
+    """Run prerm's downgrade function with a fake dpkg-query and a fake python."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    query = bin_dir / "dpkg-query"
+    query.write_text(f"#!/bin/sh\nprintf '%s' '{installed}'\n")
+    query.chmod(0o755)
+    marker = tmp_path / "python-ran"
+    python = bin_dir / "python"
+    python.write_text(f'#!/bin/sh\necho "$@" > {marker}\nexit {python_exit}\n')
+    python.chmod(0o755)
+    body = _function("prerm", "downgrade_token_database")
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'set -e\nPATH="{bin_dir}:$PATH"\n{body}\ndowngrade_token_database "$1" "$2"',
+            "bash",
+            incoming,
+            str(python),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return result, marker
+
+
+@pytest.mark.skipif(
+    shutil.which("dpkg") is None, reason="needs dpkg --compare-versions"
+)
+def test_prerm_reverts_the_schema_when_the_incoming_version_is_older(tmp_path):
+    result, marker = _downgrade_hook(tmp_path, installed="2.5.0", incoming="2.4.13")
+
+    assert result.returncode == 0
+    assert marker.read_text().strip() == "-m wlanpi_core.core.migrations"
+
+
+@pytest.mark.skipif(
+    shutil.which("dpkg") is None, reason="needs dpkg --compare-versions"
+)
+@pytest.mark.parametrize("incoming", ["2.5.0", "2.5.1", "2.5.0-1"])
+def test_prerm_leaves_the_schema_on_a_reinstall_or_upgrade(tmp_path, incoming):
+    result, marker = _downgrade_hook(tmp_path, installed="2.5.0", incoming=incoming)
+
+    assert result.returncode == 0
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(
+    shutil.which("dpkg") is None, reason="needs dpkg --compare-versions"
+)
+def test_prerm_does_not_block_the_downgrade_when_the_revert_fails(tmp_path):
+    result, marker = _downgrade_hook(
+        tmp_path, installed="2.5.0", incoming="2.4.13", python_exit=1
+    )
+
+    assert result.returncode == 0
+    assert marker.exists()
+    assert "could not revert" in result.stderr
