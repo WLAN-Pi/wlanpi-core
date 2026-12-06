@@ -1027,12 +1027,14 @@ async def cleanup_expired(db_manager: DatabaseManager) -> dict[str, int]:
     """Delete expired OAuth rows and long-idle DCR clients; return counts.
 
     Pending requests, codes and refresh tokens go once their boot-bound
-    deadline passes (rows are kept while the clock is unset). A DCR client
+    deadline passes (rows are kept while the clock is unset). A grant whose
+    deadline passed is revoked with its access tokens, the same way a user
+    revocation does, so the grant stops counting as live. A DCR client
     unused for 30 days with no unrevoked grant goes with its rows.
     """
     async with db_manager.session() as session:
         repo = OAuthRepository(session)
-        counts = {"pending": 0, "codes": 0, "refresh": 0, "clients": 0}
+        counts = {"pending": 0, "codes": 0, "refresh": 0, "grants": 0, "clients": 0}
         for kind, rows in (
             ("pending", await repo.all_pending_requests()),
             ("codes", await repo.all_codes()),
@@ -1042,6 +1044,10 @@ async def cleanup_expired(db_manager: DatabaseManager) -> dict[str, int]:
                 if _deadline_passed(row):
                     await repo.delete(row)
                     counts[kind] += 1
+        for grant in await repo.unrevoked_grants():
+            if _deadline_passed(grant):
+                await repo.revoke_grant(grant.id)
+                counts["grants"] += 1
         idle_before = datetime.now(UTC).replace(tzinfo=None) - DCR_IDLE_LIFETIME
         for client in await repo.idle_dynamic_clients(idle_before):
             await repo.delete_client(client)

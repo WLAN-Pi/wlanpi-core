@@ -399,6 +399,11 @@ class OAuthRepository(BaseRepository):
         query = select(OAuthAuthorizationCode)
         return list((await self._session.execute(query)).scalars())
 
+    async def unrevoked_grants(self) -> list[OAuthGrant]:
+        """Return every grant that is not revoked."""
+        query = select(OAuthGrant).where(OAuthGrant.revoked.is_(False))
+        return list((await self._session.execute(query)).scalars())
+
     async def all_refresh_tokens(self) -> list[OAuthRefreshToken]:
         """Return every refresh token row."""
         return list((await self._session.execute(select(OAuthRefreshToken))).scalars())

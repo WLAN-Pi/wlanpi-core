@@ -399,3 +399,23 @@ def test_token_endpoint_is_limited_per_address(live):
 
     _error(resp, "temporarily_unavailable", 429)
     assert "Retry-After" in resp.headers
+
+
+DAY = 86_400
+
+
+def test_cleanup_revokes_an_expired_grant_so_its_client_can_be_evicted(
+    live, clocks, monkeypatch
+):
+    monkeypatch.setattr(oauth_module, "MAX_DCR_CLIENTS", 2)
+    monkeypatch.setattr(config_module.settings, "OAUTH_DCR_ENABLED", True)
+    for client_id in ("dcr-1", "dcr-2"):
+        code = _code(live, client_id=client_id)
+        assert _token(live, _form(code, client_id=client_id)).status_code == 200
+    clocks["boottime"] += 400 * DAY
+
+    live.client.portal.call(oauth_module.cleanup_expired, live.db)
+
+    registered = live.client.post("/oauth/register", json={"redirect_uris": [CALLBACK]})
+    assert registered.status_code == 201
+    assert all(grant.revoked for grant in _query(live, select(OAuthGrant)))
