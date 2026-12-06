@@ -256,6 +256,30 @@ def test_a_client_waiting_for_consent_is_not_evicted(server):
     assert _run(server, lambda repo: repo.get_client("old-1")) is None
 
 
+def test_pending_requests_on_every_client_do_not_block_registration(server):
+    async def _fill_with_pending_requests_everywhere(repo):
+        await _fill_to_cap(repo, live_grants=[])
+        for index in range(MAX_DCR_CLIENTS):
+            await repo.add_pending_request(
+                f"request-{index}",
+                f"old-{index}",
+                CALLBACK,
+                None,
+                "challenge",
+                "wlanpi",
+                [],
+                FOREVER,
+            )
+
+    _run(server, _fill_with_pending_requests_everywhere)
+
+    resp = _register(server)
+
+    assert resp.status_code == 201
+    assert _run(server, lambda repo: repo.get_client("old-0")) is None
+    assert _run(server, lambda repo: repo.count_dynamic_clients()) == MAX_DCR_CLIENTS
+
+
 def test_concurrent_registrations_at_the_cap_do_not_overshoot(server):
     _run(server, lambda repo: _fill_to_cap(repo, live_grants=[]))
     metadata = {"redirect_uris": [CALLBACK], "client_name": "burst"}

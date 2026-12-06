@@ -358,21 +358,24 @@ class OAuthRepository(BaseRepository):
         return int((await self._session.execute(query)).scalar_one())
 
     @staticmethod
-    def _idle_dynamic_clients() -> Select[OAuthClient]:
-        """DCR clients with no unrevoked grant and no sign-in under way.
+    def _idle_dynamic_clients(spare_waiting: bool = True) -> Select[OAuthClient]:
+        """DCR clients with no unrevoked grant, by default sparing a sign-in under way.
 
         An expired but unrevoked grant counts as live. A pending request or an
         unredeemed code means a user is at the consent screen or the client is
-        about to redeem, so that client is not idle either.
+        about to redeem; spare_waiting leaves those clients out.
         """
         live = select(OAuthGrant.client_id).where(OAuthGrant.revoked.is_(False))
+        query = select(OAuthClient).where(
+            OAuthClient.dynamic.is_(True), OAuthClient.client_id.not_in(live)
+        )
+        if not spare_waiting:
+            return query
         pending = select(OAuthPendingRequest.client_id)
         unredeemed = select(OAuthAuthorizationCode.client_id).where(
             OAuthAuthorizationCode.used_at.is_(None)
         )
-        return select(OAuthClient).where(
-            OAuthClient.dynamic.is_(True),
-            OAuthClient.client_id.not_in(live),
+        return query.where(
             OAuthClient.client_id.not_in(pending),
             OAuthClient.client_id.not_in(unredeemed),
         )
@@ -422,18 +425,25 @@ class OAuthRepository(BaseRepository):
     async def least_recently_used_idle_client(self) -> OAuthClient | None:
         """Return the DCR client used longest ago with no unrevoked grant.
 
-        An expired but unrevoked grant still counts as live, so this never
-        needs the clock.
+        A client with a sign-in under way is passed over while another idle
+        client exists. When every idle client has one, the oldest goes anyway:
+        a pending request needs no sign-in to create, so sparing them all
+        would let anyone hold registration at the cap. An expired but
+        unrevoked grant still counts as live, so this never needs the clock.
         """
-        query = (
-            self._idle_dynamic_clients()
-            .order_by(
-                func.coalesce(OAuthClient.last_used_at, OAuthClient.created_at),
-                OAuthClient.created_at,
+        for spare_waiting in (True, False):
+            query = (
+                self._idle_dynamic_clients(spare_waiting)
+                .order_by(
+                    func.coalesce(OAuthClient.last_used_at, OAuthClient.created_at),
+                    OAuthClient.created_at,
+                )
+                .limit(1)
             )
-            .limit(1)
-        )
-        return (await self._session.execute(query)).scalar_one_or_none()
+            client = (await self._session.execute(query)).scalar_one_or_none()
+            if client is not None:
+                return client
+        return None
 
     async def delete_client(self, client: OAuthClient) -> None:
         """Delete a client and every row that refers to it.

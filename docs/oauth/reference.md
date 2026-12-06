@@ -45,7 +45,7 @@ Every URL is built from `OAUTH_ISSUER`, never from the request's `Host` header.
 - `redirect_uris`: 1 to 8 URIs. Each must be `http` on `127.0.0.1`, `[::1]` or `localhost` (any port), or `https` on an origin listed in `OAUTH_DCR_HTTPS_REDIRECT_ALLOWLIST`. User info and fragments are refused.
 - `client_name`: optional, 1 to 64 printable characters, none of them `<`, `>`, `"`, `'`, `&` or a backtick.
 - `scope`: `wlanpi` only. `grant_types`: a subset of `authorization_code` and `refresh_token`; core does not store the subset, every client gets a refresh token, and the registration response always lists both. `response_types`: `code`.
-- At most 256 registered clients. At the cap, the least recently used client with no unrevoked grant is removed; if there is none, the answer is 429.
+- At most 256 registered clients. At the cap, the least recently used client with no unrevoked grant is removed; if there is none, the answer is 429 with `Retry-After`. A client with a sign-in under way (a pending request or an unredeemed code) is passed over while another client can be removed.
 - A preinstalled client, `wlanpi-mcp-cli` (redirect `http://127.0.0.1/callback`, any port), serves `wlanpi-mcp login` and does not count toward the cap.
 
 ### Authorization request
