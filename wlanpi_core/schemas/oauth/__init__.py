@@ -6,6 +6,7 @@ redirect_url into a 303.
 """
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
@@ -19,14 +20,16 @@ class AuthorizeParams(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    client_id: str | None = None
-    redirect_uri: str | None = None
-    response_type: str | None = None
-    state: str | None = None
-    code_challenge: str | None = None
-    code_challenge_method: str | None = None
-    scope: str | None = None
-    resource: str | list[str] | None = None
+    # Untyped on purpose: validate_authorize_request checks the types after
+    # the client and redirect URI, so a wrong type there is still redirectable.
+    client_id: Any = None
+    redirect_uri: Any = None
+    response_type: Any = None
+    state: Any = None
+    code_challenge: Any = None
+    code_challenge_method: Any = None
+    scope: Any = None
+    resource: Any = None
 
 
 class ConsentView(BaseModel):

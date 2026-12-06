@@ -277,8 +277,31 @@ def test_malformed_body_is_an_error_page_not_422(live, raw):
     _page_error(resp)
 
 
-def test_wrong_typed_parameter_is_an_error_page_not_422(live):
-    _page_error(_authorize(live, state=5))
+@pytest.mark.parametrize("override", [{"client_id": ["a", "b"]}, {"redirect_uri": 5}])
+def test_wrong_typed_client_or_redirect_uri_is_an_error_page_not_422(live, override):
+    _page_error(_authorize(live, **override))
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"response_type": ["code", "code"]},
+        {"code_challenge": 5},
+        {"scope": ["wlanpi"]},
+    ],
+)
+def test_wrong_typed_later_parameter_is_redirected(live, override):
+    _redirected_error(_authorize(live, **override), "invalid_request")
+
+
+@pytest.mark.parametrize("state", [5, ["a", "b"]])
+def test_wrong_typed_state_is_redirected_without_state(live, state):
+    body = _authorize(live, state=state).json()
+
+    assert body["redirectable"] is True
+    query = _query(body["redirect_url"])
+    assert query["error"] == "invalid_request"
+    assert "state" not in query
 
 
 def test_approve_returns_redirect_url_with_code(live):
