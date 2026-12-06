@@ -40,7 +40,12 @@ from wlanpi_core.core.auth import AuthClockNotSetError
 from wlanpi_core.core.config import settings
 from wlanpi_core.core.database import DatabaseManager
 from wlanpi_core.core.logging import get_logger
-from wlanpi_core.core.models import OAuthClient, OAuthGrant, OAuthPendingRequest
+from wlanpi_core.core.models import (
+    OAuthAuthorizationCode,
+    OAuthClient,
+    OAuthGrant,
+    OAuthPendingRequest,
+)
 from wlanpi_core.core.repositories import OAuthRepository
 from wlanpi_core.core.token import BootDeadline, JWTError
 from wlanpi_core.services.pam_service import _account_status
@@ -1014,10 +1019,18 @@ def _deadline_passed(row: Any) -> bool:
         return False
 
 
+def _used_code(row: Any) -> bool:
+    return isinstance(row, OAuthAuthorizationCode) and row.used_at is not None
+
+
 async def purge_expired_for_client(repo: OAuthRepository, client_id: str) -> int:
-    """Delete this client's expired pending requests and codes (lazy cleanup)."""
+    """Delete this client's expired pending requests and unused codes (lazy cleanup).
+
+    A used code stays until cleanup_expired removes the code with its expired
+    grant, so a replay still finds the row and revokes the grant.
+    """
     rows = await repo.pending_requests_and_codes(client_id)
-    expired = [row for row in rows if _deadline_passed(row)]
+    expired = [row for row in rows if _deadline_passed(row) and not _used_code(row)]
     for row in expired:
         await repo.delete(row)
     return len(expired)
@@ -1027,25 +1040,33 @@ async def cleanup_expired(db_manager: DatabaseManager) -> dict[str, int]:
     """Delete expired OAuth rows and long-idle DCR clients; return counts.
 
     Pending requests, codes and refresh tokens go once their boot-bound
-    deadline passes (rows are kept while the clock is unset). A grant whose
-    deadline passed is revoked with its access tokens, the same way a user
-    revocation does, so the grant stops counting as live. A DCR client
-    unused for 30 days with no unrevoked grant goes with its rows.
+    deadline passes (rows are kept while the clock is unset). A used code goes
+    only after its grant expired, because a replay of the code revokes the
+    grant. A grant whose deadline passed is revoked with its access tokens,
+    the same way a user revocation does, so the grant stops counting as live.
+    A DCR client unused for 30 days with no unrevoked grant goes with its rows.
     """
     async with db_manager.session() as session:
         repo = OAuthRepository(session)
         counts = {"pending": 0, "codes": 0, "refresh": 0, "grants": 0, "clients": 0}
+        grants = await repo.all_grants()
+        expired_grant_ids = {grant.id for grant in grants if _deadline_passed(grant)}
+        codes = [
+            code
+            for code in await repo.all_codes()
+            if not _used_code(code) or code.grant_id in expired_grant_ids
+        ]
         for kind, rows in (
             ("pending", await repo.all_pending_requests()),
-            ("codes", await repo.all_codes()),
+            ("codes", codes),
             ("refresh", await repo.all_refresh_tokens()),
         ):
             for row in rows:
                 if _deadline_passed(row):
                     await repo.delete(row)
                     counts[kind] += 1
-        for grant in await repo.unrevoked_grants():
-            if _deadline_passed(grant):
+        for grant in grants:
+            if grant.id in expired_grant_ids and not grant.revoked:
                 await repo.revoke_grant(grant.id)
                 counts["grants"] += 1
         idle_before = datetime.now(UTC).replace(tzinfo=None) - DCR_IDLE_LIFETIME

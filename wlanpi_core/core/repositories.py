@@ -399,10 +399,9 @@ class OAuthRepository(BaseRepository):
         query = select(OAuthAuthorizationCode)
         return list((await self._session.execute(query)).scalars())
 
-    async def unrevoked_grants(self) -> list[OAuthGrant]:
-        """Return every grant that is not revoked."""
-        query = select(OAuthGrant).where(OAuthGrant.revoked.is_(False))
-        return list((await self._session.execute(query)).scalars())
+    async def all_grants(self) -> list[OAuthGrant]:
+        """Return every grant, revoked or not."""
+        return list((await self._session.execute(select(OAuthGrant))).scalars())
 
     async def all_refresh_tokens(self) -> list[OAuthRefreshToken]:
         """Return every refresh token row."""

@@ -17,7 +17,12 @@ import wlanpi_core.core.token as token_module
 from wlanpi_core.asgi import app
 from wlanpi_core.core.auth import PAM_CLIENT_DEVICE_ID
 from wlanpi_core.core.database import DatabaseManager
-from wlanpi_core.core.models import OAuthAccessToken, OAuthGrant, OAuthRefreshToken
+from wlanpi_core.core.models import (
+    OAuthAccessToken,
+    OAuthAuthorizationCode,
+    OAuthGrant,
+    OAuthRefreshToken,
+)
 from wlanpi_core.core.oauth import pkce_s256_matches
 from wlanpi_core.core.repositories import OAuthRepository, oauth_secret_hash
 from wlanpi_core.core.token import TokenManager
@@ -419,3 +424,28 @@ def test_cleanup_revokes_an_expired_grant_so_its_client_can_be_evicted(
     registered = live.client.post("/oauth/register", json={"redirect_uris": [CALLBACK]})
     assert registered.status_code == 201
     assert all(grant.revoked for grant in _query(live, select(OAuthGrant)))
+
+
+def test_replay_after_the_code_deadline_still_revokes_the_grant(live, clocks):
+    code = _code(live)
+    access = _token(live, _form(code)).json()["access_token"]
+    clocks["boottime"] += 61
+    _code(live)  # a new authorize purges the client's expired rows
+
+    _error(_token(live, _form(code)), "invalid_grant")
+
+    assert _whoami(live, access).status_code == 401
+    assert _query(live, select(OAuthGrant))[0].revoked is True
+
+
+def test_cleanup_deletes_a_used_code_only_after_its_grant_expires(live, clocks):
+    code = _code(live)
+    _token(live, _form(code))
+    clocks["boottime"] += 61
+
+    live.client.portal.call(oauth_module.cleanup_expired, live.db)
+    assert len(_query(live, select(OAuthAuthorizationCode))) == 1
+
+    clocks["boottime"] += 90 * DAY
+    live.client.portal.call(oauth_module.cleanup_expired, live.db)
+    assert _query(live, select(OAuthAuthorizationCode)) == []

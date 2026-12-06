@@ -481,7 +481,7 @@ def test_cleanup_deletes_expired_rows_and_keeps_live_ones(live, clocks):
     counts = live.client.portal.call(cleanup_expired, live.db)
 
     assert counts["pending"] == 1
-    assert counts["codes"] >= 2
+    assert counts["codes"] == 1
     assert counts["refresh"] == 2
     assert [row.client_id for row in _rows(live, OAuthPendingRequest)] == ["dcr-1"]
     hashes = {row.code_hash for row in _rows(live, OAuthAuthorizationCode)}
