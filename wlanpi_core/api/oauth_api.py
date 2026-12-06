@@ -17,13 +17,12 @@ from wlanpi_core.core.oauth import (
     exchange_token,
     parse_registration,
     parse_token_form,
-    register_client,
+    register_dynamic_client,
     registration_response,
     require_oauth_enabled,
     revoke_token,
 )
 from wlanpi_core.core.rate_limit import address_key, rate_limit
-from wlanpi_core.core.repositories import OAuthRepository
 
 router = APIRouter(
     route_class=OAuthRoute,
@@ -81,9 +80,7 @@ async def oauth_register(request: Request) -> JSONResponse:
     if not settings.OAUTH_DCR_ENABLED:
         raise HTTPException(status_code=404, detail="Not Found")
     metadata = parse_registration(await request.body())
-    async with request.app.state.db_manager.session() as session:
-        client_id = await register_client(OAuthRepository(session), metadata)
-        await session.commit()
+    client_id = await register_dynamic_client(request.app.state.db_manager, metadata)
     return JSONResponse(
         status_code=201,
         content=registration_response(client_id, metadata),

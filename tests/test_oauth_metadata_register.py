@@ -1,5 +1,6 @@
 """OAuth authorization server metadata (RFC 8414) and client registration (RFC 7591)."""
 
+import asyncio
 from datetime import datetime, timedelta
 
 import pytest
@@ -14,6 +15,7 @@ from wlanpi_core.core.oauth import (
     MCP_CLI_CLIENT_ID,
     OAuthError,
     ensure_first_party_clients,
+    register_dynamic_client,
 )
 from wlanpi_core.core.repositories import OAuthRepository
 from wlanpi_core.core.token import BootDeadline
@@ -236,6 +238,20 @@ def test_257th_client_evicts_the_least_recently_used_idle_one(server):
     assert _run(server, lambda repo: repo.get_client("old-0")) is not None
     assert _run(server, lambda repo: repo.get_client("old-1")) is None
     assert _run(server, lambda repo: repo.get_client("old-2")) is not None
+
+
+def test_concurrent_registrations_at_the_cap_do_not_overshoot(server):
+    _run(server, lambda repo: _fill_to_cap(repo, live_grants=[]))
+    metadata = {"redirect_uris": [CALLBACK], "client_name": "burst"}
+
+    async def _burst():
+        await asyncio.gather(
+            *(register_dynamic_client(server.db, metadata) for _ in range(24))
+        )
+
+    server.portal.call(_burst)
+
+    assert _run(server, lambda repo: repo.count_dynamic_clients()) == MAX_DCR_CLIENTS
 
 
 def test_full_cap_of_clients_with_live_grants_is_429(server):

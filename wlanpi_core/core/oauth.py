@@ -331,6 +331,23 @@ async def register_client(repo: OAuthRepository, metadata: dict[str, Any]) -> st
     return client_id
 
 
+async def register_dynamic_client(
+    db_manager: DatabaseManager, metadata: dict[str, Any]
+) -> str:
+    """Run register_client in one write transaction and return the client_id.
+
+    The cap check, the eviction and the insert hold the write lock together,
+    so concurrent registrations cannot each pass the check and overshoot.
+    """
+
+    async def _register(session: AsyncSession) -> dict[str, Any]:
+        return {
+            "client_id": await register_client(OAuthRepository(session), metadata)
+        }
+
+    return str((await _write_transaction(db_manager, _register))["client_id"])
+
+
 def registration_response(client_id: str, metadata: dict[str, Any]) -> dict[str, Any]:
     """Return the RFC 7591 client information response."""
     response = {
