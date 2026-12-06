@@ -151,6 +151,9 @@ class SecurityManager:
                 key_path.chmod(0o600)
                 log.debug("Generated new encryption key")
             else:
+                if key_path.stat().st_mode & 0o777 != 0o600:
+                    key_path.chmod(0o600)
+                    log.debug("Updated encryption key file permissions to 0o600")
                 key = key_path.read_bytes()
                 if not key:
                     log.warning("Encryption key file is empty, regenerating...")
