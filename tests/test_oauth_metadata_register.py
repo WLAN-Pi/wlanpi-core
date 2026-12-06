@@ -240,6 +240,22 @@ def test_257th_client_evicts_the_least_recently_used_idle_one(server):
     assert _run(server, lambda repo: repo.get_client("old-2")) is not None
 
 
+def test_a_client_waiting_for_consent_is_not_evicted(server):
+    async def _fill_with_a_pending_request(repo):
+        await _fill_to_cap(repo, live_grants=[])
+        await repo.add_pending_request(
+            "request-1", "old-0", CALLBACK, None, "challenge", "wlanpi", [], FOREVER
+        )
+
+    _run(server, _fill_with_a_pending_request)
+
+    resp = _register(server)
+
+    assert resp.status_code == 201
+    assert _run(server, lambda repo: repo.get_client("old-0")) is not None
+    assert _run(server, lambda repo: repo.get_client("old-1")) is None
+
+
 def test_concurrent_registrations_at_the_cap_do_not_overshoot(server):
     _run(server, lambda repo: _fill_to_cap(repo, live_grants=[]))
     metadata = {"redirect_uris": [CALLBACK], "client_name": "burst"}

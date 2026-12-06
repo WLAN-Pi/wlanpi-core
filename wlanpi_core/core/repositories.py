@@ -359,10 +359,22 @@ class OAuthRepository(BaseRepository):
 
     @staticmethod
     def _idle_dynamic_clients() -> Select[OAuthClient]:
-        """DCR clients with no unrevoked grant (expired-but-unrevoked counts as live)."""
+        """DCR clients with no unrevoked grant and no sign-in under way.
+
+        An expired but unrevoked grant counts as live. A pending request or an
+        unredeemed code means a user is at the consent screen or the client is
+        about to redeem, so that client is not idle either.
+        """
         live = select(OAuthGrant.client_id).where(OAuthGrant.revoked.is_(False))
+        pending = select(OAuthPendingRequest.client_id)
+        unredeemed = select(OAuthAuthorizationCode.client_id).where(
+            OAuthAuthorizationCode.used_at.is_(None)
+        )
         return select(OAuthClient).where(
-            OAuthClient.dynamic.is_(True), OAuthClient.client_id.not_in(live)
+            OAuthClient.dynamic.is_(True),
+            OAuthClient.client_id.not_in(live),
+            OAuthClient.client_id.not_in(pending),
+            OAuthClient.client_id.not_in(unredeemed),
         )
 
     async def idle_dynamic_clients(self, unused_since: datetime) -> list[OAuthClient]:
