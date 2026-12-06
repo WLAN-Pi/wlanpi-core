@@ -57,6 +57,7 @@ GRANT_TYPES = ("authorization_code", "refresh_token")
 RESPONSE_TYPES = ("code",)
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 MAX_DCR_CLIENTS = 256
+CAP_RETRY_AFTER_S = 300
 MAX_REDIRECT_URIS = 8
 MAX_CLIENT_NAME_LENGTH = 64
 MAX_REGISTRATION_BYTES = 8192
@@ -321,6 +322,8 @@ async def register_client(repo: OAuthRepository, metadata: dict[str, Any]) -> st
                 "temporarily_unavailable",
                 "Client registration limit reached",
                 status_code=429,
+                # The next cleanup run can free a client by revoking expired grants.
+                headers={"Retry-After": str(CAP_RETRY_AFTER_S)},
             )
         log.info("Evicting idle OAuth client %s to register another", idle.client_id)
         await repo.delete_client(idle)

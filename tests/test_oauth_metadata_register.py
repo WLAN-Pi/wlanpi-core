@@ -257,7 +257,10 @@ def test_concurrent_registrations_at_the_cap_do_not_overshoot(server):
 def test_full_cap_of_clients_with_live_grants_is_429(server):
     _run(server, lambda repo: _fill_to_cap(repo, live_grants=range(MAX_DCR_CLIENTS)))
 
-    _assert_oauth_error(_register(server), 429, "temporarily_unavailable")
+    resp = _register(server)
+
+    _assert_oauth_error(resp, 429, "temporarily_unavailable")
+    assert resp.headers["Retry-After"] == "300"
 
 
 def test_first_party_client_is_preseeded_once_and_not_counted(server):
