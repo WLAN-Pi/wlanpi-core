@@ -1,10 +1,10 @@
 # OAuth reference
 
-wlanpi-core is the OAuth 2.1 authorization server for WLAN Pi MCP clients. The WebUI serves the sign-in and consent pages; wlanpi-mcp and the core API are the protected resources. The generated [OpenAPI document](../openapi.json) has the full request and response schemas.
+wlanpi-core is the OAuth authorization server for WLAN Pi MCP clients. The WebUI serves the sign-in and consent pages; wlanpi-mcp and the core API are the protected resources. The generated [OpenAPI document](../openapi.json) has the full request and response schemas.
 
 ## Public endpoints
 
-nginx on port 443 proxies these to core. Errors are RFC 6749 bodies, `{"error": "...", "error_description": "..."}`, with `Cache-Control: no-store` and `Pragma: no-cache`. The status is 400, except 401 for `invalid_client`, 404 for an unknown path under `/oauth/`, and 429 for a rate limit. These endpoints never answer 422.
+In the wlanpi-webui `feature/oauth` branch, nginx on port 443 forwards these paths to core. Errors are RFC 6749 bodies, `{"error": "...", "error_description": "..."}`, with `Cache-Control: no-store` and `Pragma: no-cache`. The status is 400, except 401 for `invalid_client`, 404 for an unknown path under `/oauth/`, and 429 for a rate limit. These endpoints never answer 422.
 
 One error is different. When the clock is not set yet after a reboot, `/oauth/token` gives core's shared clock answer, the same one Bearer-authenticated API calls give: `503 {"error": "AUTH_CLOCK_NOT_SET", "message": "NTP needs set; cannot proceed"}`. It has `message` instead of `error_description` and no `Cache-Control` or `Pragma` headers. Branch on `error`, and retry later.
 
@@ -14,7 +14,7 @@ One error is different. When the clock is not set yet after a reboot, `/oauth/to
 | `POST /oauth/register` | RFC 7591 dynamic client registration, JSON body | 10 per hour per address |
 | `POST /oauth/token` | Token endpoint, form-encoded | 30 per minute per address |
 | `POST /oauth/revoke` | RFC 7009 revocation, form-encoded | 30 per minute per address |
-| `GET, POST /oauth/authorize` | Sign-in and consent (served by wlanpi-webui) | WebUI login throttle |
+| `GET, POST /oauth/authorize` | Sign-in and consent (served by wlanpi-webui) | set by wlanpi-webui |
 
 ### Server metadata
 
@@ -49,12 +49,12 @@ Every URL is built from `OAUTH_ISSUER`, never from the request's `Host` header.
 
 ### Authorization request
 
-Sent to the WebUI; core validates it in RFC 6749 section 4.1.2.1 order. An unknown client or an unregistered redirect URI shows an error page. Every later error is redirected to the client with `error`, `state` and `iss`.
+Sent to the WebUI, which posts it to core. An unknown client or an unregistered redirect URI shows an error page, because RFC 6749 section 4.1.2.1 forbids redirecting there. Every later error is redirected to the client with `error`, `state` and `iss`.
 
 | Parameter | Rule |
 |---|---|
 | `response_type` | `code` (else `unsupported_response_type`) |
-| `client_id`, `redirect_uri` | Must match a registered client. A loopback redirect may use any port (RFC 8252). |
+| `client_id`, `redirect_uri` | Must match a registered client. A loopback redirect may use any port (RFC 8252 section 7.3 for `127.0.0.1` and `[::1]`; `localhost` gets the same rule). |
 | `code_challenge`, `code_challenge_method` | Required; method `S256` only (else `invalid_request`) |
 | `scope` | Omitted or `wlanpi` (else `invalid_scope`) |
 | `resource` | Zero or more of the two audiences below (else `invalid_target`). Omitted means both, and the MCP resource implies the core API, so only `resource=<core API>` alone narrows the grant ([deviations](deviations.md)). |
@@ -104,7 +104,7 @@ An access token is a core JWT with these extra claims: `aud` (the requested reso
 
 ## Internal endpoints
 
-Only the WebUI calls these. They require a localhost caller with the WebUI's reserved `wlanpi-webui` bearer (or root's HMAC); tokens that carry `cid` are refused. nginx never proxies them. They share a budget of 600 requests per minute per route, separate from the 90 per minute API limit. A malformed request is `400 {"error": "invalid_request", "redirectable": false}`, never 422.
+Only the WebUI calls these. They require a localhost caller with the WebUI's reserved `wlanpi-webui` bearer (or root's HMAC); tokens that carry `cid` are refused. The WebUI's nginx on port 443 has no location for them. Core's own nginx on port 31415 forwards every path, so the localhost check and the token are the guard there. They share a budget of 600 requests per minute per route, separate from the 90 per minute API limit. A malformed request is `400 {"error": "invalid_request", "redirectable": false}`, never 422.
 
 | Endpoint | Purpose |
 |---|---|

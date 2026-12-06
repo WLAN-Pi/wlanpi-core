@@ -1,46 +1,44 @@
 # OAuth design deviations
 
-WLAN Pi's OAuth design follows OAuth 2.1 and the MCP authorization specification, with a few deliberate differences. Each one fits a single-owner appliance on a local network, and each has a planned way out. This page explains why they exist.
+wlanpi-core implements the pieces the MCP authorization specification (revision 2025-06-18) names for the authorization server: RFC 8414 metadata, RFC 7591 dynamic client registration, the authorization code grant with PKCE `S256`, and the RFC 8707 `resource` parameter. This page lists where the implementation differs from that specification or leaves a behavior open. Statements about wlanpi-mcp and wlanpi-webui describe their `feature/oauth` branches; wlanpi-core does not run or test that code.
 
 ## The MCP server passes the client's token to core
 
-The MCP specification forbids token passthrough: a resource server should not forward the token it received to another service. wlanpi-mcp forwards the client's access token to the core API anyway.
+The specification says the MCP server "MUST NOT pass through the token it received from the MCP client" when it calls an upstream API. wlanpi-mcp forwards the client's access token to the core API (its `CoreClient` sends the token it received).
 
-Core is both the issuer and the only service wlanpi-mcp calls, on the same device. The token's `aud` lists both the MCP resource and the core API, so the second use is stated in the token rather than hidden. Phase 2 replaces passthrough with token exchange (RFC 8693), where wlanpi-mcp trades the client's token for one meant only for core.
+The token's `aud` lists both the MCP resource and the core API. Core rejects a token whose `aud` lacks the core API (`TokenManager._validate_audience`).
 
 ## Tokens name two audiences
 
-A token for an MCP client carries `aud = [core API, MCP resource]`, including when the client sends no `resource`. One sign-in then serves both hops, which passthrough needs.
-
-As a consequence of passthrough, the MCP resource implies the core API. A client that sends `resource=<MCP resource>`, as Claude Desktop (through `mcp-remote`) and opencode do per RFC 8707, still gets `aud = [core API, MCP resource]`, because wlanpi-mcp forwards that token to core and core rejects a token whose `aud` lacks the core API. The rule applies at authorization, at the code exchange and at every refresh. A client that asks for the core API alone gets `[core API]`. The implication ends with passthrough, when phase 2 brings token exchange.
+A token for an MCP client carries `aud = [core API, MCP resource]`, including when the client sends no `resource`. The code adds the core API to every set that contains the MCP resource (`with_implied_audiences`), at authorization, at the code exchange and at every refresh. A request for the core API alone gets `[core API]`.
 
 ## Anyone on the network can register a client
 
-Dynamic client registration is open on the LAN, because the launch clients register themselves and there is no account system to gate it. Registration alone grants nothing. The protections are:
+`POST /oauth/register` needs no credentials. Registration alone issues no token. The limits in code are:
 
-- A person must still sign in with a `sudo` account and approve the client.
-- The consent screen marks self-registered clients as unverified.
-- Redirects are limited to loopback addresses unless an administrator allows an `https` origin.
+- A token is issued only after a local account in the `sudo` group approves the request (`decide` in `wlanpi_core/core/oauth.py`).
+- Redirects are limited to `http` loopback addresses unless `OAUTH_DCR_HTTPS_REDIRECT_ALLOWLIST` lists an `https` origin.
 - Registration is limited to 10 per hour per address, and to 256 clients in total.
-- `OAUTH_DCR_ENABLED=false` turns it off.
+- `OAUTH_DCR_ENABLED=false` turns registration off.
+- The consent view carries `is_dynamic`. The wlanpi-webui consent page labels such clients "Self-registered, unverified".
 
 ## The MCP server validates tokens through core
 
-Access tokens are HS256 JWTs whose revocation lives in core's database, so wlanpi-mcp cannot check them on its own. Instead it asks core's `GET /api/v1/auth/whoami` and caches a good answer for up to 30 seconds. A token revoked within that window fails at its first call to core, and wlanpi-mcp still answers that request with HTTP 401. Clients therefore always see a 401 they can recover from, never a successful response carrying a tool error.
+Access tokens are HS256 JWTs and their revocation is stored in core's database. wlanpi-mcp calls `GET /api/v1/auth/whoami` and caches a good answer for at most 30 seconds. When a cached token is revoked inside that window, the next call from wlanpi-mcp to core gets a 401, and wlanpi-mcp then answers its client with HTTP 401 (wlanpi-mcp `docs/auth-flow.md`).
 
 ## DNS-rebinding protection is replaced by an Origin check
 
-The MCP SDK's DNS-rebinding protection checks the `Host` header, but the device answers to several names. wlanpi-mcp checks the `Origin` header instead. Requests without `Origin` are allowed because the launch clients are not browsers; a browser origin needs an explicit allowlist entry.
+wlanpi-mcp leaves the MCP SDK's DNS-rebinding protection off and checks the `Origin` header on `/mcp` instead. A request without `Origin` passes. A request with `Origin` must match `WLANPI_MCP_ALLOWED_ORIGINS`, which is empty by default (wlanpi-mcp `docs/auth-flow.md`).
 
 ## Additions recorded during implementation
 
-- **Legacy tokens at the MCP edge.** `WLANPI_MCP_ACCEPT_LEGACY_TOKENS` (default true) lets wlanpi-mcp accept tokens without `aud`, from `getjwt`, while passthrough lasts. Set it to false to require OAuth audiences.
-- **A settings file for core.** `/etc/wlanpi-core/config.env` holds optional overrides such as `OAUTH_ISSUER`. Environment variables win, and an unreadable file is reported once and ignored.
-- **Tokens and grants are stored together.** An access token, its refresh token and its grant are written in one transaction, so a failure cannot leave a grant without its tokens.
+- **Legacy tokens at the MCP edge.** `WLANPI_MCP_ACCEPT_LEGACY_TOKENS` (default true) lets wlanpi-mcp accept tokens without `aud`, such as those from `getjwt`.
+- **A settings file for core.** `/etc/wlanpi-core/config.env` holds optional overrides such as `OAUTH_ISSUER`. Environment variables win, and an unreadable file is reported once and ignored. No package installs this file.
+- **Tokens and grants are stored together.** An access token, its refresh token and its grant are written in one transaction.
 - **Revocations survive errors.** When answering an error also revokes something (a replayed code, a reused refresh token, an account that changed), the revocation is saved even though the request fails.
-- **Resource normalization drops a root slash.** `https://h/` and `https://h` are the same resource. Both sides of every comparison are normalized the same way.
+- **Resource normalization drops a trailing slash.** `https://h/` and `https://h` are the same resource. Both sides of every comparison are normalized the same way.
 
 ## Known limits
 
-- An access token keeps working for up to 1 hour after a password change over SSH, removal from `sudo`, or an account lock, because those are noticed at the next refresh. Password changes in the WebUI and revocation from Connected apps take effect at once.
-- Sign-in by IP address is not supported, because the certificate and the issuer use the `.local` name.
+- A refresh checks the account. An access token that was already issued stays valid until it expires (1 hour) after a password change over SSH, removal from `sudo`, or an account lock. A password change through the WebUI (`POST /api/v1/auth/pam/change`) revokes the user's grants, and revocation from Connected apps revokes the grant.
+- The certificate on the device lists `localhost`, the `.local` names and fixed addresses in its subject alternative names, not the address a client reaches the device on, and the issuer is a `.local` URL. Use the `.local` name.
