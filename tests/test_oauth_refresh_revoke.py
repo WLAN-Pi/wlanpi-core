@@ -368,6 +368,19 @@ def test_account_change_ends_the_access_token_without_a_refresh(
     _error(_refresh(live, tokens["refresh_token"]), "invalid_grant")
 
 
+def test_sign_in_right_after_a_password_change_keeps_its_new_grant(live, account):
+    old = _login(live)
+    assert _api(live, old["access_token"]) == 200  # caches the fp1 account check
+    account["status"] = PAMAccountResponse(active=True, password_fingerprint="fp2")
+
+    new = _login(live)
+
+    assert _api(live, new["access_token"]) == 200
+    assert _refresh(live, new["refresh_token"]).status_code == 200
+    # That check re-read the account, so the old grant now fails too.
+    assert _api(live, old["access_token"]) == 401
+
+
 def test_webui_password_change_revokes_grants_immediately(live):
     mine = _login(live)
     with (

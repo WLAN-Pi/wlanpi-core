@@ -334,7 +334,8 @@ async def register_client(repo: OAuthRepository, metadata: dict[str, Any]) -> st
     """Store a DCR client and return its client_id.
 
     At MAX_DCR_CLIENTS the least recently used client with no unrevoked grant
-    is evicted first; when every client has one, registration is refused.
+    is evicted first (see least_recently_used_idle_client for which one);
+    when every client has such a grant, registration is refused.
 
     Raises:
         OAuthError: 429 temporarily_unavailable when no client can be evicted.
@@ -926,11 +927,17 @@ async def grant_still_allowed(session: AsyncSession, grant_id: int) -> bool:
     if grant is None or grant.revoked:
         return False
     checked = _account_checks.get(grant.username)
-    if checked is None or time.monotonic() - checked[0] >= ACCOUNT_CHECK_TTL_S:
-        account = await asyncio.to_thread(_account_status, grant.username)
-        checked = (time.monotonic(), account)
-        _account_checks[grant.username] = checked
-    if _account_allows(checked[1], grant):
+    # A cached answer that refuses this grant may predate it (a sign-in right
+    # after a password change), so a refusal always comes from a fresh read.
+    if (
+        checked is not None
+        and time.monotonic() - checked[0] < ACCOUNT_CHECK_TTL_S
+        and _account_allows(checked[1], grant)
+    ):
+        return True
+    account = await asyncio.to_thread(_account_status, grant.username)
+    _account_checks[grant.username] = (time.monotonic(), account)
+    if _account_allows(account, grant):
         return True
     log.info("OAuth grant %s revoked: account changed", grant.id)
     await repo.revoke_grant(grant.id)
