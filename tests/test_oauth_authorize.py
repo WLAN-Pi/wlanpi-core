@@ -356,6 +356,15 @@ def test_internal_routes_have_their_own_budget(live):
     assert _pending(live, "nope").status_code == 400
 
 
+def test_pending_requests_of_one_client_are_capped_oldest_first(live, monkeypatch):
+    monkeypatch.setattr(oauth_module, "MAX_PENDING_PER_CLIENT", 3)
+    request_ids = [_authorize(live).json()["request_id"] for _ in range(6)]
+
+    assert _rows(live, OAuthPendingRequest) == 4
+    assert _pending(live, request_ids[0]).status_code == 400
+    assert _pending(live, request_ids[-1]).status_code == 200
+
+
 # --- RFC 6749 4.1.2.1 validation order -------------------------------------
 
 

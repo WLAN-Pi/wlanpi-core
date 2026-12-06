@@ -414,6 +414,7 @@ async def ensure_first_party_clients(db_manager: DatabaseManager) -> None:
 # --- Authorization endpoint backend ----------------------------------------
 
 PENDING_REQUEST_LIFETIME_S = 600
+MAX_PENDING_PER_CLIENT = 50
 CODE_LIFETIME_S = 60
 MAX_STATE_LENGTH = 1024
 _PKCE_CHALLENGE = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
@@ -1136,13 +1137,24 @@ async def purge_expired_for_client(repo: OAuthRepository, client_id: str) -> int
     """Delete this client's expired pending requests and unused codes (lazy cleanup).
 
     A used code stays until cleanup_expired removes the code with its expired
-    grant, so a replay still finds the row and revokes the grant.
+    grant, so a replay still finds the row and revokes the grant. Pending
+    requests past MAX_PENDING_PER_CLIENT go too, oldest first: one needs no
+    sign-in to create, and every authorize call reads them all.
     """
     rows = await repo.pending_requests_and_codes(client_id)
     expired = [row for row in rows if _deadline_passed(row) and not _used_code(row)]
-    for row in expired:
+    waiting = sorted(
+        (
+            row
+            for row in rows
+            if isinstance(row, OAuthPendingRequest) and row not in expired
+        ),
+        key=lambda row: row.wall_start,
+    )
+    surplus = waiting[: max(0, len(waiting) - MAX_PENDING_PER_CLIENT)]
+    for row in expired + surplus:
         await repo.delete(row)
-    return len(expired)
+    return len(expired) + len(surplus)
 
 
 async def cleanup_expired(db_manager: DatabaseManager) -> dict[str, int]:
