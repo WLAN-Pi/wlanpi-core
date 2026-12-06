@@ -99,6 +99,8 @@ Body: `token` and `client_id`, optional `token_type_hint`. A refresh token revok
 
 Lifetimes run on the boot clock during the boot that issued them and fall back to the wall clock after a reboot. If the wall clock is behind after a reboot, the answer is 503 `AUTH_CLOCK_NOT_SET` and nothing is revoked.
 
+Signing keys are stored encrypted with `fernet_key.b64` in the secrets directory. If that file is lost or replaced, core issues a new signing key the next time it mints a token, and every access token and legacy token issued before then answers 401. Grants and refresh tokens survive, so an OAuth client gets a new access token with its refresh token; legacy tokens must be minted again.
+
 An access token is a core JWT with these extra claims: `aud` (the requested resources, with the core API added whenever the MCP resource is present), `scope`, `usr` (the account), `cid` (the client) and `gid` (the grant). Its `did` is `oauth:<client_id>`. The core API accepts it only when `aud` contains the core audience. `POST /api/v1/auth/token` refuses tokens that carry `cid`, so they cannot be traded for long-lived tokens.
 
 `GET /api/v1/auth/whoami` returns `{did, usr, cid, aud, scope, exp}` for the presented token. wlanpi-mcp uses it to validate tokens.
@@ -132,4 +134,4 @@ Set in `/etc/wlanpi-core/config.env` as `KEY=value` lines. Environment variables
 
 ## Cleanup
 
-Expired pending requests and codes of a client are deleted when that client starts or completes another sign-in. Every 5 minutes the health check also deletes expired pending requests, codes and refresh tokens, and registered clients unused for 30 days that have no unrevoked grant. Rows are kept while the clock is unset.
+Expired pending requests and codes of a client are deleted when that client starts or completes another sign-in. A client keeps at most 50 pending requests; when it starts another, its oldest ones are deleted, and a consent page for a deleted request answers `invalid_request`. Every 5 minutes the health check also deletes expired pending requests, codes and refresh tokens, and registered clients unused for 30 days that have no unrevoked grant. Rows are kept while the clock is unset.
