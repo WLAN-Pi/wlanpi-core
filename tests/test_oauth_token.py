@@ -331,7 +331,11 @@ def test_code_after_reboot_before_ntp_is_503(live, clocks):
     resp = _token(live, _form(code))
 
     assert resp.status_code == 503
-    assert resp.json()["error"] == "AUTH_CLOCK_NOT_SET"
+    assert resp.json() == {
+        "error": "AUTH_CLOCK_NOT_SET",
+        "error_description": "NTP needs set; cannot proceed",
+    }
+    assert resp.headers["Cache-Control"] == "no-store"
 
 
 @pytest.mark.parametrize(

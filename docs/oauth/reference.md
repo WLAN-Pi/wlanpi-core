@@ -6,7 +6,7 @@ wlanpi-core is the OAuth authorization server for WLAN Pi MCP clients. The WebUI
 
 In the wlanpi-webui `feature/oauth` branch, nginx on port 443 forwards these paths to core. Errors are RFC 6749 bodies, `{"error": "...", "error_description": "..."}`, with `Cache-Control: no-store` and `Pragma: no-cache`. The status is 400, except 401 for `invalid_client`, 404 for an unknown path under `/oauth/`, and 429 for a rate limit. These endpoints never answer 422.
 
-One error is different. When the clock is not set yet after a reboot, `/oauth/token` gives core's shared clock answer, the same one Bearer-authenticated API calls give: `503 {"error": "AUTH_CLOCK_NOT_SET", "message": "NTP needs set; cannot proceed"}`. It has `message` instead of `error_description` and no `Cache-Control` or `Pragma` headers. Branch on `error`, and retry later.
+When the clock is not set yet after a reboot, `/oauth/token` answers `503 {"error": "AUTH_CLOCK_NOT_SET", "error_description": "NTP needs set; cannot proceed"}` with the same headers as every other error. Branch on `error`, and retry later. Bearer-authenticated API calls outside `/oauth/` keep core's shared form of that answer, which has `message` instead of `error_description`.
 
 | Endpoint | Purpose | Limit |
 |---|---|---|
@@ -97,7 +97,7 @@ Body: `token` and `client_id`, optional `token_type_hint`. A refresh token revok
 | Refresh token | 30 days, replaced on each use | `oauth_refresh_tokens`, by sha256 |
 | Grant | 90 days from sign-in | `oauth_grants` |
 
-Lifetimes run on the boot clock during the boot that issued them and fall back to the wall clock after a reboot. If the wall clock is behind after a reboot, the answer is `503 {"error": "AUTH_CLOCK_NOT_SET", "message": "NTP needs set; cannot proceed"}` and nothing is revoked.
+Lifetimes run on the boot clock during the boot that issued them and fall back to the wall clock after a reboot. If the wall clock is behind after a reboot, the answer is 503 `AUTH_CLOCK_NOT_SET` and nothing is revoked.
 
 An access token is a core JWT with these extra claims: `aud` (the requested resources, with the core API added whenever the MCP resource is present), `scope`, `usr` (the account), `cid` (the client) and `gid` (the grant). Its `did` is `oauth:<client_id>`. The core API accepts it only when `aud` contains the core audience. `POST /api/v1/auth/token` refuses tokens that carry `cid`, so they cannot be traded for long-lived tokens.
 

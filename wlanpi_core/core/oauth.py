@@ -37,7 +37,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from wlanpi_core.core.auth import AuthClockNotSetError
+from wlanpi_core.core.auth import AUTH_CLOCK_MESSAGE, AuthClockNotSetError
 from wlanpi_core.core.config import settings
 from wlanpi_core.core.database import DatabaseManager
 from wlanpi_core.core.logging import get_logger
@@ -48,7 +48,7 @@ from wlanpi_core.core.models import (
     OAuthPendingRequest,
 )
 from wlanpi_core.core.repositories import OAuthRepository
-from wlanpi_core.core.token import BootDeadline, JWTError
+from wlanpi_core.core.token import AUTH_CLOCK_NOT_SET, BootDeadline, JWTError
 from wlanpi_core.services.pam_service import _account_status
 
 log = get_logger(__name__)
@@ -172,6 +172,10 @@ class OAuthRoute(APIRoute):
                 if not database_is_busy(exc):
                     raise
                 return oauth_error_response(BUSY)
+            except AuthClockNotSetError:
+                return oauth_error_response(
+                    OAuthError(AUTH_CLOCK_NOT_SET, AUTH_CLOCK_MESSAGE, status_code=503)
+                )
 
         return oauth_handler
 
