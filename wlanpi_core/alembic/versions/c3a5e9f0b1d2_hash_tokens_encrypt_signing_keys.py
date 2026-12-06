@@ -13,7 +13,9 @@ Downgrade restores the schema but not the tokens: they are gone, so every
 stored token stops validating.
 """
 
+import base64
 import hashlib
+import secrets
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -80,10 +82,13 @@ def downgrade() -> None:
     The token column comes back holding each row's hash, which no presented
     token equals, so every stored token stops validating and clients sign in
     again. Signing keys are decrypted, which needs the key file only when an
-    encrypted key exists.
+    encrypted key exists. A key that does not decrypt (the key file is gone or
+    was replaced) becomes a new random key: no stored token survives the
+    downgrade, so nothing needs the old one.
     """
     from wlanpi_core.core.security import (
         ENCRYPTED_KEY_PREFIX,
+        SecurityInitError,
         load_fernet,
         open_signing_key,
     )
@@ -92,11 +97,18 @@ def downgrade() -> None:
     rows = conn.execute(sa.text("SELECT id, key FROM signing_keys")).all()
     sealed = [(key_id, key) for key_id, key in rows if key.startswith(ENCRYPTED_KEY_PREFIX)]
     if sealed:
-        fernet = load_fernet()
+        try:
+            fernet = load_fernet()
+        except SecurityInitError:
+            fernet = None
         for key_id, key in sealed:
+            try:
+                plain = open_signing_key(key, fernet)
+            except SecurityInitError:
+                plain = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
             conn.execute(
                 sa.text("UPDATE signing_keys SET key = :key WHERE id = :id"),
-                {"key": open_signing_key(key, fernet), "id": key_id},
+                {"key": plain, "id": key_id},
             )
     with op.batch_alter_table("tokens", recreate="always") as batch:
         batch.drop_constraint("uq_tokens_token_hash", type_="unique")

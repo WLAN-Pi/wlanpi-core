@@ -320,6 +320,39 @@ async def test_downgrade_restores_the_baseline_schema_and_plain_keys(
     assert "token_hash" not in columns
 
 
+@pytest.mark.parametrize("key_file", ["replaced", "missing"])
+async def test_downgrade_works_when_a_signing_key_no_longer_decrypts(
+    tmp_path, clocks, fernet, key_file
+):
+    from alembic import command
+
+    from wlanpi_core.core.migrations import alembic_config
+
+    db_path = tmp_path / "tokens.db"
+    _legacy_database(db_path, _legacy_token())
+    db = DatabaseManager(database_url=f"sqlite+aiosqlite:///{db_path}")
+    try:
+        await db.initialize_models()
+    finally:
+        await db.cleanup()
+    key_path = tmp_path / "secrets" / ENCRYPTION_KEY_FILE
+    if key_file == "replaced":
+        key_path.write_bytes(Fernet.generate_key())
+    else:
+        key_path.unlink()
+
+    engine = sa.create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.begin() as conn:
+            command.downgrade(alembic_config(conn), "6b98c9fd8477")
+        with engine.connect() as conn:
+            (key,) = conn.execute(sa.text("SELECT key FROM signing_keys")).one()
+    finally:
+        engine.dispose()
+    assert key != RAW_KEY
+    assert len(base64.b64decode(key)) == 32
+
+
 async def test_upgrade_downgrade_upgrade_round_trip(tmp_path, clocks, fernet):
     """A downgraded database must upgrade again (the rollback, then re-release)."""
     from alembic import command
