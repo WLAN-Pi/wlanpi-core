@@ -53,14 +53,17 @@ A client that registers itself (dynamic client registration) is marked as unveri
    {
      "$schema": "https://opencode.ai/config.json",
      "mcp": {
-       "wlanpi": {
-         "type": "remote",
-         "url": "https://wlanpi-<name>.local:8767/mcp",
-         "enabled": true
+       "servers": {
+         "wlanpi": {
+           "type": "remote",
+           "url": "https://wlanpi-<name>.local:8767/mcp"
+         }
        }
      }
    }
    ```
+
+   This is the opencode 2 layout. opencode 1 puts `"wlanpi": {...}` directly under `"mcp"`.
 
 2. Sign in:
 
@@ -70,6 +73,8 @@ A client that registers itself (dynamic client registration) is marked as unveri
    ```
 
 3. Approve in the browser, then start opencode with the same `NODE_EXTRA_CA_CERTS`.
+
+opencode 2 connects to the WLAN Pi from its background server process. If that process is already running, stop it and start it again with `NODE_EXTRA_CA_CERTS` set, or the connection fails with a certificate error.
 
 ## wlanpi-mcp login (stdio)
 

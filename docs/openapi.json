@@ -4154,16 +4154,6 @@
           },
           "403": {
             "description": "Not localhost, or not the WebUI's token"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -4220,16 +4210,6 @@
           },
           "403": {
             "description": "Not localhost, or not the WebUI's token"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
           }
         }
       }
@@ -4291,16 +4271,6 @@
           },
           "403": {
             "description": "Not localhost, or not the WebUI's token"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
           }
         }
       }
@@ -4354,16 +4324,6 @@
           },
           "403": {
             "description": "Not localhost, or not the WebUI's token"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
           }
         }
       }
@@ -4422,16 +4382,6 @@
           },
           "404": {
             "description": "No such grant for this username"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
           }
         }
       }
@@ -4484,6 +4434,9 @@
           },
           "429": {
             "description": "Rate limit (10 per hour per address) or client cap reached"
+          },
+          "503": {
+            "description": "temporarily_unavailable: too many requests are writing; retry after `Retry-After` seconds"
           }
         }
       }
@@ -4515,7 +4468,7 @@
             "description": "Rate limit (30 per minute per address)"
           },
           "503": {
-            "description": "AUTH_CLOCK_NOT_SET: rebooted and the clock is not set"
+            "description": "AUTH_CLOCK_NOT_SET: rebooted and the clock is not set; or temporarily_unavailable with `Retry-After`: too many requests are writing"
           }
         }
       }
@@ -4545,6 +4498,9 @@
           },
           "429": {
             "description": "Rate limit (30 per minute per address)"
+          },
+          "503": {
+            "description": "temporarily_unavailable: too many requests are writing; retry after `Retry-After` seconds"
           }
         }
       }
@@ -4555,7 +4511,7 @@
           "streaming"
         ],
         "summary": "Packet capture WebSocket",
-        "description": "Upgrade to WebSocket for live Wi-Fi capture. First message must authenticate: `{\"command\": \"auth\", \"token\": \"<JWT>\"}` (no tokens in the URL; failure closes with code 4401). Send JSON text commands (`get_supported_frequencies`, `configure`, `start`, `stop`, `subscribe`, `unsubscribe`, `list_sessions`); receive JSON events and binary pcapng frames. `start` returns a session_id other authenticated clients can subscribe to read-only; only the owner controls the capture.",
+        "description": "Upgrade to WebSocket for live Wi-Fi capture. First message must authenticate: `{\"command\": \"auth\", \"token\": \"<JWT>\"}` (no tokens in the URL; failure closes with code 4401). Send JSON text commands (`get_supported_frequencies`, `configure`, `start`, `stop`, `subscribe`, `unsubscribe`, `list_sessions`); receive JSON events and binary pcapng frames. `start` returns a session_id other authenticated clients can subscribe to read-only; only the owner controls the capture. The token is verified again before every command and every 30s; once it is revoked or expired the socket closes with code 4401.",
         "operationId": "streaming_capture_websocket",
         "responses": {
           "101": {

@@ -222,3 +222,15 @@ def test_whoami_documents_its_response(openapi_schema):
     fields = openapi_schema["components"]["schemas"]["WhoamiResponse"]["properties"]
     assert set(fields) == {"did", "usr", "cid", "aud", "scope", "exp"}
     assert "401" in get["responses"]
+
+
+def test_oauth_internal_routes_do_not_advertise_422(openapi_schema):
+    internal = {
+        path: operations
+        for path, operations in openapi_schema["paths"].items()
+        if path.startswith("/api/v1/oauth/internal/")
+    }
+    assert internal
+    for operations in internal.values():
+        for operation in operations.values():
+            assert "422" not in operation["responses"]

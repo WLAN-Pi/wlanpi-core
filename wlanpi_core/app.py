@@ -716,6 +716,11 @@ def create_app(debug: bool = False) -> FastAPI:
                 {"HmacSignature": []},
                 {"HTTPBearer": []},
             ]
+        # These routes turn request validation errors into 400 (InternalOAuthRoute).
+        for path, operations in schema.get("paths", {}).items():
+            if path.startswith(f"{settings.API_V1_STR}/oauth/internal/"):
+                for operation in operations.values():
+                    operation["responses"].pop("422", None)
         ws_path = f"{settings.API_V1_STR}/streaming/capture"
         schema.setdefault("paths", {})[ws_path] = {
             "get": {
@@ -729,7 +734,9 @@ def create_app(debug: bool = False) -> FastAPI:
                     "`start`, `stop`, `subscribe`, `unsubscribe`, `list_sessions`); "
                     "receive JSON events and binary pcapng frames. `start` returns "
                     "a session_id other authenticated clients can subscribe to "
-                    "read-only; only the owner controls the capture."
+                    "read-only; only the owner controls the capture. The token "
+                    "is verified again before every command and every 30s; once "
+                    "it is revoked or expired the socket closes with code 4401."
                 ),
                 "operationId": "streaming_capture_websocket",
                 "responses": {

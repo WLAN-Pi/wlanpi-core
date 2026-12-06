@@ -4,7 +4,7 @@ wlanpi-core is the OAuth authorization server for WLAN Pi MCP clients. The WebUI
 
 ## Public endpoints
 
-In the wlanpi-webui `feature/oauth` branch, nginx on port 443 forwards these paths to core. Errors are RFC 6749 bodies, `{"error": "...", "error_description": "..."}`, with `Cache-Control: no-store` and `Pragma: no-cache`. The status is 400, except 401 for `invalid_client`, 404 for an unknown path under `/oauth/`, 429 for a rate limit, and 503 with `Retry-After` when too many requests write at once. These endpoints never answer 422.
+In the wlanpi-webui `feature/oauth` branch, nginx on port 443 forwards these paths to core. Errors are RFC 6749 bodies, `{"error": "...", "error_description": "..."}`, with `Cache-Control: no-store` and `Pragma: no-cache`. The status is 400, except 401 for `invalid_client`, 404 for an unknown path under `/oauth/`, 429 for a rate limit, and 503 with `Retry-After` when too many requests write at once. These endpoints never answer 422. On port 443 only the paths in this section reach core; the WebUI answers any other path under `/oauth/` itself, with a redirect to its sign-in page.
 
 When the clock is not set yet after a reboot, `/oauth/token` answers `503 {"error": "AUTH_CLOCK_NOT_SET", "error_description": "NTP needs set; cannot proceed"}` with the same headers as every other error. Branch on `error`, and retry later. Bearer-authenticated API calls outside `/oauth/` keep core's shared form of that answer, which has `message` instead of `error_description`.
 
@@ -58,7 +58,7 @@ Sent to the WebUI, which posts it to core. An unknown client or an unregistered 
 | `client_id`, `redirect_uri` | Must match a registered client. A loopback redirect may use any port (RFC 8252 section 7.3 for `127.0.0.1` and `[::1]`; `localhost` gets the same rule). |
 | `code_challenge`, `code_challenge_method` | Required; method `S256` only (else `invalid_request`) |
 | `scope` | Omitted or `wlanpi` (else `invalid_scope`) |
-| `resource` | Zero or more of the two audiences below (else `invalid_target`). Omitted means both, and the MCP resource implies the core API, so only `resource=<core API>` alone narrows the grant ([deviations](deviations.md)). |
+| `resource` | None, or one of the two audiences below (else `invalid_target`). The WebUI refuses a parameter that appears twice with `invalid_request`, so send `resource` at most once. Omitted means both, and the MCP resource implies the core API, so only `resource=<core API>` alone narrows the grant ([deviations](deviations.md)). |
 | `state` | Returned unchanged; up to 1024 characters |
 
 Resources are compared after normalizing: scheme and host lowercased, default port dropped, trailing slashes removed. A successful redirect carries `code`, `state` and `iss`. `authorization_response_iss_parameter_supported: true` in the metadata tells clients that every redirect, error redirects and denials included, carries `iss` equal to the metadata `issuer` (RFC 9207 sections 2 and 3).
