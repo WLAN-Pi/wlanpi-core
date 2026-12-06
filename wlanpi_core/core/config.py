@@ -5,6 +5,7 @@ import os
 import socket
 from pathlib import Path
 from typing import Any, Self
+from urllib.parse import urlsplit
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -48,6 +49,17 @@ def oauth_host() -> str:
     """Return the .local name OAuth URLs are built on."""
     host = (expected_hostname() or socket.gethostname()).lower()
     return host if host.endswith(".local") else f"{host}.local"
+
+
+def _url_host(url: str) -> str | None:
+    """Return the host of url as it appears in a URL (IPv6 in brackets), or None."""
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return None
+    if not host:
+        return None
+    return f"[{host}]" if ":" in host else host
 
 
 class Settings(BaseSettings):
@@ -113,11 +125,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _derive_oauth_urls(self) -> Self:
-        """Fill unset OAuth URLs from the device's .local hostname."""
+        """Fill unset OAuth URLs from OAUTH_ISSUER's host, or the .local hostname.
+
+        The audiences follow a configured issuer, so setting OAUTH_ISSUER
+        alone moves all three URLs to the same host.
+        """
         if not (
             self.OAUTH_ISSUER and self.OAUTH_CORE_AUDIENCE and self.OAUTH_MCP_RESOURCE
         ):
-            host = oauth_host()
+            host = _url_host(self.OAUTH_ISSUER) or oauth_host()
             self.OAUTH_ISSUER = self.OAUTH_ISSUER or f"https://{host}"
             self.OAUTH_CORE_AUDIENCE = (
                 self.OAUTH_CORE_AUDIENCE or f"https://{host}:{CORE_API_PORT}"

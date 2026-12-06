@@ -298,7 +298,16 @@ def test_oauth_urls_can_be_overridden_in_the_config_file(tmp_path, monkeypatch):
     settings = Settings(_env_file=str(env_file))
 
     assert settings.OAUTH_ISSUER == "https://pi.example"
-    assert settings.OAUTH_CORE_AUDIENCE == "https://wlanpi-abc.local:31415"
+    assert settings.OAUTH_CORE_AUDIENCE == "https://pi.example:31415"
+    assert settings.OAUTH_MCP_RESOURCE == "https://pi.example:8767/mcp"
+
+
+def test_audiences_follow_an_ipv6_issuer(tmp_path, monkeypatch):
+    monkeypatch.setattr(config_module, "ETH0_ADDRESS", tmp_path / "missing")
+
+    settings = _settings(OAUTH_ISSUER="https://[fd00::1]")
+
+    assert settings.OAUTH_CORE_AUDIENCE == "https://[fd00::1]:31415"
 
 
 def test_environment_overrides_the_derived_audience(tmp_path, monkeypatch):
