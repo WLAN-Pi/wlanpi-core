@@ -185,6 +185,24 @@ async def test_new_tokens_and_keys_are_never_stored_in_plaintext(
     assert ENCRYPTED_KEY_PREFIX.encode() in raw
 
 
+async def test_a_replaced_encryption_key_gets_a_new_signing_key(
+    tmp_path, clocks, fernet
+):
+    db = DatabaseManager(database_url=f"sqlite+aiosqlite:///{tmp_path / 'tokens.db'}")
+    try:
+        await db.initialize_models()
+        old = await _manager(db, fernet).create_token("app")
+        manager = _manager(db, Fernet(Fernet.generate_key()))
+        assert not (await manager.verify_token(old)).is_valid
+
+        fresh = await manager.create_token("app")
+
+        assert (await manager.verify_token(fresh)).is_valid
+        assert not (await manager.verify_token(old)).is_valid
+    finally:
+        await db.cleanup()
+
+
 async def test_migration_without_the_key_file_fails_loudly(
     tmp_path, clocks, monkeypatch
 ):

@@ -279,8 +279,19 @@ class TokenManager:
         skey = result.scalar_one_or_none()
 
         if skey:
-            log.debug("Got active signing key from database", extra={"key_id": skey.id})
-            return skey
+            try:
+                self._open(skey)
+            except SecurityInitError:
+                log.warning(
+                    "Active signing key %s does not decrypt with the encryption "
+                    "key file; issuing a new signing key and revoking its tokens",
+                    skey.id,
+                )
+            else:
+                log.debug(
+                    "Got active signing key from database", extra={"key_id": skey.id}
+                )
+                return skey
 
         deactivate_keys = (
             update(SigningKey).where(SigningKey.active.is_(True)).values(active=False)
