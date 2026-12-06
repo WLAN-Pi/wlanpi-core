@@ -466,6 +466,8 @@ def redirect_uri_matches(requested: str, registered: list[str]) -> bool:
             return False
     except ValueError:
         return False
+    if want.username is not None or want.password is not None or want.fragment:
+        return False
     for candidate in registered:
         have = urlsplit(candidate)
         if (
@@ -473,7 +475,6 @@ def redirect_uri_matches(requested: str, registered: list[str]) -> bool:
             and _loopback(have)
             and (want.hostname or "").lower() == (have.hostname or "").lower()
             and (want.path, want.query) == (have.path, have.query)
-            and not want.fragment
         ):
             return True
     return False

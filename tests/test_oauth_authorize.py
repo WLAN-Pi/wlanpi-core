@@ -357,6 +357,19 @@ def test_loopback_redirect_may_change_port(live):
     assert resp.status_code == 200
 
 
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "http://evil@127.0.0.1:5555/callback",
+        "http://user:pass@127.0.0.1:5555/callback",
+        "http://@127.0.0.1:5555/callback",
+        "http://127.0.0.1:5555/callback#frag",
+    ],
+)
+def test_loopback_redirect_rejects_userinfo_and_fragment(live, uri):
+    _page_error(_authorize(live, redirect_uri=uri))
+
+
 def test_missing_pkce_redirects_invalid_request(live):
     _redirected_error(_authorize(live, code_challenge=None), "invalid_request")
 
