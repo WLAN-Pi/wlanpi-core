@@ -39,7 +39,12 @@ def test_direct_client_cannot_choose_its_key():
 USB = "/api/v1/utils/usb"
 LIMIT = 90
 SECRET = b"rate-limit-secret"
-TOKENS = {"token-a": "device-a", "token-b": "device-b", "token-c": "device-a"}
+TOKENS = {
+    "token-a": "device-a",
+    "token-b": "device-b",
+    "token-c": "device-a",
+    "token-webui": "wlanpi-webui",
+}
 
 
 async def _verify_token(token):
@@ -126,6 +131,20 @@ def test_localhost_hmac_caller_is_not_limited(api):
     headers = {"X-Request-Signature": _signature("GET", USB)}
 
     _spend(client, headers, count=LIMIT * 2)
+
+
+def test_webui_token_from_localhost_is_not_limited(api):
+    """Every WebUI user and tab shares this token; one budget would starve them."""
+    client = TestClient(api, client=("127.0.0.1", 50000))
+
+    _spend(client, _bearer("token-webui"), count=LIMIT * 2)
+
+
+def test_webui_token_from_another_host_is_limited(api):
+    client = TestClient(api, client=("192.0.2.7", 50000))
+    _spend(client, _bearer("token-webui"))
+
+    assert client.get(USB, headers=_bearer("token-webui")).status_code == 429
 
 
 def test_bad_hmac_signature_is_limited(api):

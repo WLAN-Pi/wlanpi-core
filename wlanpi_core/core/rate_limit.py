@@ -19,7 +19,12 @@ from slowapi.util import get_remote_address
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import HTTPConnection, Request
 
-from wlanpi_core.core.auth import is_localhost_request, validate_bearer, verify_hmac
+from wlanpi_core.core.auth import (
+    PAM_CLIENT_DEVICE_ID,
+    is_localhost_request,
+    validate_bearer,
+    verify_hmac,
+)
 from wlanpi_core.core.logging import get_logger
 
 log = get_logger(__name__)
@@ -58,10 +63,13 @@ def new_rate_limiter() -> FixedWindowRateLimiter:
 async def caller_key(request: Request) -> str | None:
     """Return the budget a request counts against, or None when it is exempt.
 
-    A valid bearer token counts against its device id, so MCP passthrough and
-    WebUI calls, which all arrive from 127.0.0.1, get a budget per client. A
-    valid localhost HMAC caller is exempt. Anything else, including an invalid
-    token or signature, counts against the client address.
+    A valid bearer token counts against its device id, so MCP passthrough
+    calls, which all arrive from 127.0.0.1, get a budget per client. A valid
+    localhost HMAC caller is exempt, and so is the WebUI's reserved token
+    from localhost: only root's HMAC can mint it, and every WebUI user and
+    browser tab shares it, so one budget would starve them all. Anything
+    else, including an invalid token or signature, counts against the
+    client address.
     """
     scheme, token = get_authorization_scheme_param(request.headers.get("Authorization"))
     if scheme.lower() == "bearer" and token:
@@ -72,6 +80,10 @@ async def caller_key(request: Request) -> str | None:
             log.warning("Rate limit could not validate a bearer token", exc_info=True)
         else:
             if result.is_valid and result.device_id:
+                if result.device_id == PAM_CLIENT_DEVICE_ID and is_localhost_request(
+                    request
+                ):
+                    return None
                 return f"did:{result.device_id}"
     elif request.headers.get("X-Request-Signature") and is_localhost_request(request):
         try:

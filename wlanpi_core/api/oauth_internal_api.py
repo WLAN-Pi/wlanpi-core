@@ -1,9 +1,8 @@
 """Internal OAuth endpoints for the WebUI's /oauth/authorize pages.
 
 Only the WebUI calls these: localhost plus its reserved bearer (or root's
-HMAC), never an OAuth token. They are mounted outside the /api/v1 router so
-the WebUI's calls, which all count against did=wlanpi-webui, do not share
-the 90/minute API budget with its other pages; see INTERNAL_LIMIT.
+HMAC), never an OAuth token. They are mounted outside the /api/v1 router
+and carry their own budget; see INTERNAL_LIMIT.
 """
 
 from collections.abc import Callable, Coroutine

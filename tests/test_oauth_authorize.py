@@ -333,16 +333,12 @@ def test_deny_returns_redirect_url_with_access_denied(live):
     assert "code" not in query
 
 
-def test_internal_routes_skip_the_per_device_api_budget(live):
-    # Contract item 5: the WebUI's calls share did=wlanpi-webui with its pages.
+def test_webui_api_calls_do_not_use_up_the_internal_routes(live):
     for _ in range(95):
-        assert live.client.get(
-            "/api/v1/auth/whoami", headers=live.webui
-        ).status_code in (
-            200,
-            429,
+        assert (
+            live.client.get("/api/v1/auth/whoami", headers=live.webui).status_code
+            == 200
         )
-    assert live.client.get("/api/v1/auth/whoami", headers=live.webui).status_code == 429
 
     assert _authorize(live).status_code == 200
 
