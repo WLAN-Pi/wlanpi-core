@@ -319,8 +319,8 @@ class StatsRepository(BaseRepository):
 
 
 def oauth_secret_hash(secret: str) -> str:
-    """Return the sha256 hex digest stored in place of an OAuth secret."""
-    return hashlib.sha256(secret.encode()).hexdigest()
+    """Return the sha256 hex digest stored in place of an OAuth secret (see hash_token)."""
+    return hash_token(secret)
 
 
 class OAuthRepository(BaseRepository):
@@ -622,13 +622,6 @@ class OAuthRepository(BaseRepository):
     async def link_access_token(self, grant: OAuthGrant, token: Token) -> None:
         """Record that token (a tokens row) was issued under grant."""
         await self.add(OAuthAccessToken(token_id=token.id, grant_id=grant.id))
-
-    async def link_issued_token(self, grant_id: int, token_value: str) -> None:
-        """Link the tokens row holding token_value to grant_id, for revocation."""
-        token = await TokenRepository(self._session).get_token_by_value(token_value)
-        if token is None:
-            raise LookupError("Issued access token was not stored")
-        await self.add(OAuthAccessToken(token_id=token.id, grant_id=grant_id))
 
     async def add_refresh_token(
         self, token: str, grant: OAuthGrant, deadline: BootDeadline
