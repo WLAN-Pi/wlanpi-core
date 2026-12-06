@@ -321,6 +321,17 @@ def test_approve_returns_redirect_url_with_code(live):
     assert query["iss"] == ISSUER
 
 
+def test_an_empty_state_is_returned_unchanged(live):
+    request_id = _authorize(live, state="").json()["request_id"]
+
+    approved = _decide(live, request_id).json()["redirect_url"]
+    refused = _authorize(live, state="", scope="other").json()["redirect_url"]
+
+    for url in (approved, refused):
+        query = parse_qs(urlsplit(url).query, keep_blank_values=True)
+        assert query["state"] == [""]
+
+
 def test_deny_returns_redirect_url_with_access_denied(live):
     # Contract item 3: deny is a 200 redirect_url, not an error body.
     request_id = _authorize(live).json()["request_id"]

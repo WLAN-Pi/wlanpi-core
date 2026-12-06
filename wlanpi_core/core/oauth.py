@@ -593,7 +593,6 @@ async def validate_authorize_request(
         raise AuthorizeError(
             "invalid_request", "state must be a string", redirect_uri=redirect_uri
         )
-    state = state or None
     redirect: dict[str, Any] = {"redirect_uri": redirect_uri, "state": state}
     if state is not None and len(state) > MAX_STATE_LENGTH:
         raise AuthorizeError(
