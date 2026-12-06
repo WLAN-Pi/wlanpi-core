@@ -1,4 +1,4 @@
-"""Internal Connected apps endpoints: list and revoke a user's grants (CORE-9)."""
+"""Internal Connected apps endpoints: list and revoke a user's grants."""
 
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -9,7 +9,7 @@ from tests import test_oauth_refresh_revoke as core8
 from wlanpi_core.asgi import app
 from wlanpi_core.core.auth import PAM_CLIENT_DEVICE_ID
 
-# Reuse CORE-8's live app, clocks and account fixtures and helpers.
+# Reuse the live app, clocks and account fixtures of test_oauth_refresh_revoke.
 clocks = core8.clocks
 account = core8.account
 live = core8.live

@@ -5,10 +5,9 @@
 # BEGIN clear_venv_bytecode
 # The package does not own __pycache__ directories: Python writes them at
 # runtime. When an upgrade drops a dependency, dpkg removes its .py files but
-# cannot remove its directory, and Python then imports the leftover as an
-# empty namespace package (upgrading 2.4.13, which shipped sniffio, crashed
-# every authenticated call this way). Clearing the caches before unpacking
-# lets dpkg remove a dropped package completely. Python rebuilds them.
+# not its directory, because the directory still holds the __pycache__.
+# Clearing the caches before unpacking lets dpkg remove a dropped package
+# completely. Python rebuilds them.
 clear_venv_bytecode() {
     venv="${1:-/opt/wlanpi-core}"
     [ -d "$venv/lib" ] || return 0

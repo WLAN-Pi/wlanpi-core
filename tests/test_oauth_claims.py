@@ -112,7 +112,7 @@ async def _with_aud(manager, aud):
         replacement = token_module.jwt.encode(
             {"alg": "HS256", "kid": str(row.key_id)}, payload, key
         ).decode()
-        # tokens stores only the hash (CORE-0b).
+        # tokens stores only the hash.
         row.token_hash = hash_token(replacement)
         await session.commit()
         return replacement

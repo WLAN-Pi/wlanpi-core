@@ -4,13 +4,11 @@ Revision ID: f9e9a52db97b
 Revises: c3a5e9f0b1d2
 Create Date: 2026-12-02 00:00:00.000000
 
-New tables only, for the OAuth authorization server. Startup still creates
-them with create_all; runtime Alembic is a separate change (CORE-0a).
+New tables only, for the OAuth authorization server.
 
-Every create is guarded on the table (or index) not existing yet: a device
-that ran the OAuth stack before CORE-0a already has these tables from
-create_all, and its database has no alembic_version, so the startup stamp
-puts it at the baseline and this revision then runs against live tables.
+Every create is guarded on the table (or index) not existing yet, so the
+revision also runs against a database whose tables create_all made before
+this revision ran (see tests/test_alembic_baseline.py).
 """
 
 from typing import Sequence, Union

@@ -1,4 +1,4 @@
-"""Refresh rotation, revocation, revocation hooks and cleanup (CORE-8)."""
+"""Refresh rotation, revocation, revocation hooks and cleanup."""
 
 import base64
 import json

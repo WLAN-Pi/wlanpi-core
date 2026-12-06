@@ -3,9 +3,9 @@
 #DEBHELPER#
 
 # BEGIN remove_orphan_packages
-# Second line of defence for the preinst cleanup: a site-packages directory
-# that holds no file outside __pycache__ is what is left of a package an
-# upgrade removed, and Python would import it as an empty namespace package.
+# Backstop for the preinst cleanup: a site-packages directory that holds no
+# file outside __pycache__ is what is left of a package an upgrade removed.
+# Python imports such a directory as an empty namespace package.
 remove_orphan_packages() {
     venv="${1:-/opt/wlanpi-core}"
     for dir in "$venv"/lib/python3*/site-packages/*/; do

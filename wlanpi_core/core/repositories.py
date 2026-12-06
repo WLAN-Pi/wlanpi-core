@@ -407,7 +407,7 @@ class OAuthRepository(BaseRepository):
         """Return the DCR client used longest ago with no unrevoked grant.
 
         An expired but unrevoked grant still counts as live, so this never
-        needs the clock; cleanup (CORE-8) revokes expired grants.
+        needs the clock.
         """
         query = (
             self._idle_dynamic_clients()
@@ -472,12 +472,8 @@ class OAuthRepository(BaseRepository):
     async def take_pending_request(self, request_id: str) -> OAuthPendingRequest | None:
         """Delete the pending request and return its row, so it works once.
 
-        The DELETE is the decision: SQLite serializes writes, so two
-        submissions for one request id cannot both consume it (a
-        get-then-delete could race and issue two codes). Take happens
-        first in its transaction; on a deferred transaction SQLite
-        upgrades in place and a concurrent upgrade fails loudly with
-        "database is locked" rather than double-consuming.
+        One DELETE ... RETURNING statement removes the row and returns it, so
+        a request id is consumed by the first caller only.
         """
         result = await self._session.execute(
             delete(OAuthPendingRequest)

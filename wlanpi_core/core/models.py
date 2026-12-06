@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 
 class SigningKey(Base):
-    """Key used to sign and verify tokens, stored Fernet-encrypted (CORE-0b).
+    """Key used to sign and verify tokens, stored Fernet-encrypted.
 
     `key` holds `fernet:<token>`; a value without that prefix is a key that
     has not been encrypted yet (only possible without a SecurityManager).
@@ -53,7 +53,7 @@ class Token(Base):
     __tablename__ = "tokens"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    # sha256 hex of the JWT; the token itself is never stored (CORE-0b).
+    # sha256 hex of the JWT; the token itself is never stored.
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False

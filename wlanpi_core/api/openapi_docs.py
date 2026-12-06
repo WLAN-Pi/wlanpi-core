@@ -75,7 +75,7 @@ OPENAPI_TAGS: list[dict[str, str]] = [
     {
         "name": "oauth",
         "description": (
-            "OAuth 2.1 authorization server for MCP clients: server metadata "
+            "OAuth authorization server for MCP clients: server metadata "
             "and dynamic client registration, at the app root. Errors use "
             "RFC 6749 bodies, never 422. The `/api/v1/oauth/internal/*` "
             "routes serve the WebUI's authorize pages and accept only its "

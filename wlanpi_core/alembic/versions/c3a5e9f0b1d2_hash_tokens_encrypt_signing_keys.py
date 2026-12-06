@@ -1,4 +1,4 @@
-"""Store token hashes only and encrypt signing keys (CORE-0b)
+"""Store token hashes only and encrypt signing keys
 
 Revision ID: c3a5e9f0b1d2
 Revises: 6b98c9fd8477

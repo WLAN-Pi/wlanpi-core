@@ -1,4 +1,4 @@
-"""CORE-0a: Alembic runs at startup, inside the app's event loop.
+"""Alembic runs at startup, inside the app's event loop.
 
 Covers the refactor of alembic/env.py around a shared sync
 run_migrations(connection) and core/migrations.upgrade_database: no

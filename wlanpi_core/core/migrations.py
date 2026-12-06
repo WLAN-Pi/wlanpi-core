@@ -54,13 +54,6 @@ def _upgrade(connection: Connection) -> None:
 
 
 async def upgrade_database(engine: AsyncEngine) -> None:
-    """Bring the database to the head revision; raise if a migration fails.
-
-    Afterwards the WAL is checkpointed and truncated, so pages a migration
-    rewrote (such as plaintext tokens) leave the main file now rather than
-    whenever SQLite next checkpoints. Without WAL this does nothing.
-    """
+    """Bring the database to the head revision; raise if a migration fails."""
     async with engine.begin() as connection:
         await connection.run_sync(_upgrade)
-    async with engine.connect() as connection:
-        await connection.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")

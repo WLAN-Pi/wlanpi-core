@@ -102,13 +102,11 @@ class Settings(BaseSettings):
     OAUTH_ISSUER: str = ""
     OAUTH_CORE_AUDIENCE: str = ""
     OAUTH_MCP_RESOURCE: str = ""
-    # Dynamic client registration (RFC 7591) at /oauth/register.
-    # Master switch for the OAuth authorization server (plan section 4). When
-    # false, metadata, /oauth/register, /oauth/token, /oauth/revoke and the
-    # internal authorize and grants endpoints answer 404, as if not shipped.
-    # For the staged release order: a core release that reaches devices before
-    # wlanpi-mcp's dedicated user (MCP-0) ships with OAUTH_ENABLED=false.
+    # Master switch for the OAuth authorization server. When false, metadata,
+    # /oauth/register, /oauth/token, /oauth/revoke and the internal authorize
+    # and grants endpoints answer 404.
     OAUTH_ENABLED: bool = True
+    # Dynamic client registration (RFC 7591) at /oauth/register.
     OAUTH_DCR_ENABLED: bool = True
     # https origins (scheme://host[:port]) DCR accepts as redirect URIs.
     OAUTH_DCR_HTTPS_REDIRECT_ALLOWLIST: list[str] = []
@@ -140,10 +138,9 @@ class Settings(BaseSettings):
 def load_settings() -> Settings:
     """Return the settings, tolerating an unreadable config.env.
 
-    /etc/wlanpi-core/config.env is root-owned; a process started by someone
-    else hits PermissionError inside pydantic-settings. Warn once and fall
-    back to environment variables and defaults, the same way wlanpi-mcp's
-    MCP-0 fix handles its config file.
+    pydantic-settings raises PermissionError when /etc/wlanpi-core/config.env
+    exists but the process cannot read it. Warn once and fall back to
+    environment variables and defaults.
     """
     global _warned_unreadable_config_env
     try:

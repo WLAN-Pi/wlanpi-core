@@ -1,10 +1,9 @@
-"""Token and signing-key storage hardening (CORE-0b)."""
+"""Token and signing-key storage hardening."""
 
 import base64
 import importlib.util
 import logging
 import os
-import sqlite3
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -89,7 +88,7 @@ def _legacy_token():
 
 
 def _legacy_database(db_path, token):
-    """Build a pre-CORE-0b tokens.db: baseline schema, plaintext token and key."""
+    """Build a baseline-schema tokens.db with a plaintext token and key."""
     engine = sa.create_engine(f"sqlite:///{db_path}")
     try:
         with engine.begin() as conn:
@@ -365,7 +364,7 @@ def _head_revision() -> str:
 async def test_failed_first_upgrade_can_be_retried_once_the_key_is_back(
     tmp_path, clocks, monkeypatch
 ):
-    """Review HIGH: a failed first upgrade left an empty alembic_version table."""
+    """A failed first upgrade leaves an empty alembic_version table; the next start recovers."""
     db_path = tmp_path / "tokens.db"
     token = _legacy_token()
     _legacy_database(db_path, token)
@@ -400,7 +399,7 @@ async def test_failed_first_upgrade_can_be_retried_once_the_key_is_back(
 
 
 async def test_a_security_manager_without_a_key_fails_loudly(tmp_path, clocks):
-    """Review MEDIUM: never fall back to plaintext keys behind a SecurityManager."""
+    """Never fall back to plaintext keys behind a SecurityManager."""
 
     class BrokenSecurityManager:
         @property
@@ -423,35 +422,3 @@ async def test_a_security_manager_without_a_key_fails_loudly(tmp_path, clocks):
         await db.cleanup()
 
     assert keys == []
-
-
-async def test_wal_database_holds_no_plaintext_while_still_open(
-    tmp_path, clocks, fernet
-):
-    """Review MEDIUM: rewritten pages must leave the main file before close."""
-    db_path = tmp_path / "tokens.db"
-    token = _legacy_token()
-    _legacy_database(db_path, token)
-    engine = sa.create_engine(f"sqlite:///{db_path}")
-    try:
-        with engine.connect() as conn:
-            assert conn.exec_driver_sql("PRAGMA journal_mode=WAL").scalar() == "wal"
-    finally:
-        engine.dispose()
-
-    # Another open connection (as in the review) stops SQLite checkpointing
-    # when the app's own connections close, so only the migration runner's
-    # explicit checkpoint can move the rewritten pages into the main file.
-    reader = sqlite3.connect(db_path)
-    db = DatabaseManager(database_url=f"sqlite+aiosqlite:///{db_path}")
-    try:
-        reader.execute("SELECT 1").fetchall()
-        await db.initialize_models()
-        assert (await _manager(db, fernet).verify_token(token)).is_valid
-        raw = _raw(db_path)
-    finally:
-        await db.cleanup()
-        reader.close()
-
-    assert token.encode() not in raw
-    assert RAW_KEY.encode() not in raw

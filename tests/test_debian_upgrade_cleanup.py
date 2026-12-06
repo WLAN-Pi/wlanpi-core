@@ -1,10 +1,8 @@
 """Upgrade-path cleanup in debian/preinst and debian/postinst.
 
-Upgrading a 2.4.13 device, which shipped sniffio, to a build without it left
-site-packages/sniffio/__pycache__ behind. Python imported the leftover as an
-empty namespace package and every authenticated call failed with
-"module 'sniffio' has no attribute 'AsyncLibraryNotFoundError'". These tests
-run the scripts' cleanup functions against a fake virtualenv.
+An upgrade that drops a package leaves site-packages/<package>/__pycache__
+behind, and Python imports that directory as an empty namespace package.
+These tests run the scripts' cleanup functions against a fake virtualenv.
 """
 
 import re

@@ -1,7 +1,7 @@
-"""OAuth 2.1 authorization server endpoints, mounted at the app root.
+"""OAuth authorization server endpoints, mounted at the app root.
 
-nginx on :443 proxies these paths to core; the WebUI serves /oauth/authorize.
-Every error is an RFC 6749 JSON body (see core.oauth.OAuthRoute).
+The WebUI serves /oauth/authorize. Every error is an RFC 6749 JSON body (see
+core.oauth.OAuthRoute).
 """
 
 from typing import Any

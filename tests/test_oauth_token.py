@@ -1,4 +1,4 @@
-"""POST /oauth/token, authorization_code grant (CORE-7)."""
+"""POST /oauth/token, authorization_code grant."""
 
 import base64
 import json
@@ -256,10 +256,9 @@ def test_resource_outside_the_code_is_invalid_target(live):
 
 
 def test_explicit_mcp_resource_token_works_through_passthrough_and_directly(live):
-    """Claude Desktop and opencode send resource=<MCP URL> (RFC 8707).
+    """A client that sends resource=<MCP URL> (RFC 8707) gets [core, MCP].
 
-    In phase-1 passthrough the MCP server forwards that token unchanged to
-    core (CoreClient sends only the Bearer header), so core must accept it.
+    wlanpi-mcp forwards the token unchanged to core, so core must accept it.
     """
     code = _code(live, resource=MCP)
     token = _token(live, _form(code, resource=MCP)).json()["access_token"]
@@ -350,8 +349,7 @@ def test_unknown_client_is_401_invalid_client(live):
 
 
 def test_unknown_refresh_token_is_invalid_grant(live):
-    # CORE-8 replaced CORE-7's unsupported_grant_type placeholder; the
-    # refresh grant is tested in test_oauth_refresh_revoke.py.
+    # The refresh grant is tested in test_oauth_refresh_revoke.py.
     form = {"grant_type": "refresh_token", "refresh_token": "x", "client_id": "dcr-1"}
 
     _error(_token(live, form), "invalid_grant")

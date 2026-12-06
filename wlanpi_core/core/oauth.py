@@ -1,4 +1,4 @@
-"""OAuth 2.1 authorization server: errors, metadata, and client registration.
+"""OAuth authorization server: errors, metadata, and client registration.
 
 Core owns the protocol endpoints; the WebUI owns login and consent. Every URL
 published here is built from settings.OAUTH_ISSUER, never from the request's
@@ -75,7 +75,8 @@ class OAuthError(Exception):
         super().__init__(description)
         self.error = error
         self.description = description
-        # RFC 6749 section 5.2: 401 only for invalid_client.
+        # RFC 6749 section 5.2 allows 401 for invalid_client; here every
+        # invalid_client answers 401, and no other error does.
         self.status_code = 401 if error == "invalid_client" else status_code
         self.headers = headers or {}
 
@@ -343,7 +344,7 @@ async def ensure_first_party_clients(db_manager: DatabaseManager) -> None:
             await session.commit()
 
 
-# --- Authorization endpoint backend (CORE-6) -------------------------------
+# --- Authorization endpoint backend ----------------------------------------
 
 PENDING_REQUEST_LIFETIME_S = 600
 CODE_LIFETIME_S = 60
@@ -415,10 +416,10 @@ def known_resources() -> dict[str, str]:
 def with_implied_audiences(resources: list[str]) -> list[str]:
     """Add the core audience to any set that names the MCP resource.
 
-    During phase-1 passthrough (deviation 1) the MCP server forwards the
-    client's token to core, and core rejects a token whose aud lacks the core
-    audience. So the MCP resource implies core: [MCP] becomes [core, MCP],
-    while [core] alone stays [core]. Returns the set in configured order.
+    wlanpi-mcp forwards the client's token to core, and core rejects a token
+    whose aud lacks the core audience (TokenManager._validate_audience). So
+    the MCP resource implies core: [MCP] becomes [core, MCP], while [core]
+    alone stays [core]. Returns the set in configured order.
     """
     known = known_resources()
     core = known.get(normalize_resource(settings.OAUTH_CORE_AUDIENCE) or "")
@@ -435,7 +436,11 @@ def _loopback(parts: SplitResult) -> bool:
 
 
 def redirect_uri_matches(requested: str, registered: list[str]) -> bool:
-    """Match exactly, except that a loopback URI may use any port (RFC 8252 7.3)."""
+    """Match exactly, except that a loopback URI may use any port.
+
+    RFC 8252 section 7.3 requires the any-port rule for 127.0.0.1 and [::1];
+    localhost gets the same rule here.
+    """
     if requested in registered:
         return True
     try:
@@ -496,12 +501,13 @@ def _resources(raw: Any, redirect: dict[str, Any]) -> list[str]:
 async def validate_authorize_request(
     repo: OAuthRepository, params: dict[str, Any]
 ) -> tuple[OAuthClient, dict[str, Any]]:
-    """Validate authorize query parameters in RFC 6749 section 4.1.2.1 order.
+    """Validate authorize query parameters; client and redirect URI come first.
 
     Returns the client and the fields to store as a pending request.
 
     Raises:
-        AuthorizeError: redirectable only once client and redirect URI are valid.
+        AuthorizeError: redirectable only once client and redirect URI are valid
+            (RFC 6749 section 4.1.2.1 forbids redirecting before then).
     """
     client_id = _string_param(params, "client_id")
     client = await repo.get_client(client_id) if client_id else None
@@ -644,7 +650,7 @@ async def decide(
     return client_redirect_url(request.redirect_uri, {"code": code}, request.state)
 
 
-# --- Token endpoint (CORE-7) -------------------------------------------------
+# --- Token endpoint ----------------------------------------------------------
 
 ACCESS_TOKEN_LIFETIME_S = 3600
 REFRESH_TOKEN_LIFETIME_S = 30 * 24 * 3600
@@ -700,8 +706,8 @@ def _token_resources(raw: str | None, granted: list[str]) -> list[str]:
     """Return the audiences for the token: a subset of the grant's, by default all.
 
     The MCP resource implies the core audience (with_implied_audiences), so
-    resource=<MCP> gives [core, MCP]. Grants made since the rule exist always
-    hold both whenever they hold MCP.
+    resource=<MCP> gives [core, MCP]. _resources applies the same rule when
+    a grant is requested, so a grant that holds MCP also holds core.
     """
     if raw is None:
         return with_implied_audiences(list(granted))
@@ -836,7 +842,7 @@ async def _account_still_allowed(grant: OAuthGrant) -> bool:
 async def _refresh(
     session: AsyncSession, token_manager: Any, form: dict[str, str]
 ) -> dict[str, Any]:
-    """Rotate a refresh token (RFC 6749 section 6, OAuth 2.1 reuse detection)."""
+    """Rotate a refresh token (RFC 6749 section 6); reuse of a rotated one revokes the grant."""
     repo = OAuthRepository(session)
     presented = _required(form, "refresh_token")
     client_id = _required(form, "client_id")
@@ -849,7 +855,7 @@ async def _refresh(
     if grant is None or grant.client_id != client_id:
         raise OAuthError("invalid_grant", "Refresh token was issued to another client")
     if old.rotated_at is not None:
-        # Reuse of a rotated token: someone else may hold the family.
+        # A rotated refresh token was presented again.
         if not grant.revoked:
             log.warning("Refresh token reused; revoking grant %s", grant.id)
             await repo.revoke_grant(grant.id)
@@ -903,7 +909,6 @@ async def exchange_token(
     if grant_type == "authorization_code":
         handler = _authorization_code
     elif grant_type == "refresh_token":
-        # CORE-8: replaces CORE-7's unsupported_grant_type placeholder.
         handler = _refresh
     else:
         raise OAuthError("unsupported_grant_type", "Unsupported grant_type")
@@ -951,7 +956,7 @@ async def revoke_user_grants(db_manager: DatabaseManager, username: str) -> int:
     return count
 
 
-# --- Connected apps (CORE-9) --------------------------------------------------
+# --- Connected apps ----------------------------------------------------------
 
 
 async def list_user_grants(
@@ -993,7 +998,7 @@ async def revoke_user_grant(
     return True
 
 
-# --- Cleanup (CORE-8, plan 1.5) -----------------------------------------------
+# --- Cleanup -----------------------------------------------------------------
 
 DCR_IDLE_LIFETIME = timedelta(days=30)
 

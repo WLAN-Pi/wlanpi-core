@@ -38,8 +38,7 @@ from wlanpi_core.schemas.oauth import (
 )
 
 # Budget per route, shared by every caller: only localhost callers holding the
-# WebUI token get past auth, and one sign-in makes three calls, so this is well
-# above any real use while still bounding a runaway loop.
+# WebUI token get past auth.
 INTERNAL_LIMIT = "600/minute"
 
 

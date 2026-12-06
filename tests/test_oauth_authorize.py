@@ -1,7 +1,7 @@
-"""Internal authorize endpoints the WebUI calls (CORE-6).
+"""Internal authorize endpoints the WebUI calls.
 
 The response shapes asserted here are the WebUI's contract
-(wlanpi_webui/oauth on feature/webui-2-oauth-ui).
+(wlanpi-webui feature/oauth).
 """
 
 from functools import partial
@@ -221,7 +221,7 @@ def test_every_internal_route_requires_the_webui(live, path):
     assert resp.status_code == 403
 
 
-# --- contract shapes (WEBUI-2 cross-review) -------------------------------
+# --- contract shapes -------------------------------------------------------
 
 
 def test_authorize_returns_request_id_and_is_dynamic(live):
@@ -389,7 +389,7 @@ def test_wrong_response_type_redirects(live):
 def test_resource_variants_normalize_to_the_mcp_audience(live, resource):
     body = _authorize(live, resource=resource).json()
 
-    # The MCP resource implies core during passthrough (deviation 1).
+    # The MCP resource implies the core audience (with_implied_audiences).
     assert body["resources"] == [CORE, MCP]
 
 

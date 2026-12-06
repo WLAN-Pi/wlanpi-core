@@ -1,11 +1,11 @@
-"""OAUTH_ENABLED: the staged-release master switch (plan section 4)."""
+"""OAUTH_ENABLED: the master switch that 404s the OAuth surface."""
 
 import pytest
 
 import wlanpi_core.core.config as config_module
 from tests import test_oauth_refresh_revoke as core8
 
-# Reuse CORE-8's live app (localhost client, WebUI bearer) and its fixtures.
+# Reuse the live app (localhost client, WebUI bearer) and fixtures of test_oauth_refresh_revoke.
 clocks = core8.clocks
 account = core8.account
 live = core8.live

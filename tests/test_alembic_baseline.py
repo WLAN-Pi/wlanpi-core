@@ -84,11 +84,11 @@ def test_upgrade_to_head_creates_model_schema_and_downgrade_drops_it():
 
 
 def test_oauth_revision_skips_tables_that_create_all_already_made():
-    """A device that ran the OAuth stack before CORE-0a has the tables live.
+    """A database whose OAuth tables create_all already made keeps its rows.
 
-    Its database has no alembic_version, so startup stamps the baseline and
-    then runs this revision against existing tables: the upgrade must be a
-    no-op that keeps the rows, and re-running it must not fail.
+    It has no alembic_version, so startup stamps the baseline and then runs
+    this revision against existing tables: the upgrade must be a no-op that
+    keeps the rows, and re-running it must not fail.
     """
     oauth_revision = _revisions_base_to_head()[-1]
     engine = sa.create_engine("sqlite://")

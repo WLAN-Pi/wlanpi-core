@@ -125,7 +125,7 @@ class ApplicationHealthManager:
                 self.log.error(f"Health check failed: {e}")
 
     async def _cleanup_oauth(self) -> None:
-        """Delete expired OAuth rows and idle DCR clients (plan 1.5)."""
+        """Delete expired OAuth rows and idle DCR clients."""
         db_manager = getattr(self.app.state, "db_manager", None)
         if db_manager is None:
             return
