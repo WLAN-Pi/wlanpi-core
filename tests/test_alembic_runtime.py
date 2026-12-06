@@ -135,6 +135,43 @@ async def test_legacy_database_is_stamped_at_baseline_then_upgraded(tmp_path):
     assert rows == ["legacy"]
 
 
+@pytest.mark.parametrize(
+    "missing",
+    [
+        ["signing_keys", "tokens"],
+        ["tokens"],
+    ],
+)
+async def test_database_cut_short_during_first_creation_still_upgrades(
+    tmp_path, missing
+):
+    """Baseline tables without tokens, and no revision, must not stop startup."""
+    db_path = tmp_path / "tokens.db"
+    sync_engine = sa.create_engine(f"sqlite:///{db_path}")
+    later = ["device_activity_recent", "device_activity", "device_stats"]
+    try:
+        with sync_engine.begin() as conn:
+            ctx = MigrationContext.configure(conn)
+            with Operations.context(ctx):
+                _load_baseline().upgrade()
+            for table in later + missing:
+                conn.execute(sa.text(f"DROP TABLE {table}"))
+            conn.execute(
+                sa.text("CREATE TABLE alembic_version (version_num VARCHAR(32))")
+            )
+    finally:
+        sync_engine.dispose()
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    try:
+        await migrations.upgrade_database(engine)
+    finally:
+        await engine.dispose()
+
+    assert _alembic_version(db_path) == _head_revision()
+    assert set(Base.metadata.tables) <= _table_names(db_path)
+
+
 async def test_upgrade_database_is_idempotent(tmp_path):
     """A second (and third) run at startup changes nothing and does not raise."""
     url = _db_url(tmp_path)
