@@ -20,9 +20,9 @@ from wlanpi_core.api.api_v1.endpoints.streaming_api import WS_AUTH_CLOSE_CODE
 from wlanpi_core.asgi import app
 from wlanpi_core.core.config import Settings
 from wlanpi_core.core.database import DatabaseManager
-from wlanpi_core.core.models import SigningKey, Token
+from wlanpi_core.core.models import OAuthGrant, SigningKey, Token
 from wlanpi_core.core.repositories import hash_token
-from wlanpi_core.core.token import AUTH_CLOCK_NOT_SET, TokenManager
+from wlanpi_core.core.token import AUTH_CLOCK_NOT_SET, BootDeadline, TokenManager
 
 CORE = "https://wlanpi-abc.local:31415"
 MCP = "https://wlanpi-abc.local:8767/mcp"
@@ -89,6 +89,19 @@ async def test_oauth_claims_are_issued_and_exposed(manager):
     assert result.client_id == "client-1"
     assert result.grant_id == 7
     assert result.device_id == "oauth:client-1"
+
+
+@pytest.mark.asyncio
+async def test_access_token_stops_verifying_when_its_grant_expires(manager):
+    token = await manager.create_token("oauth:client-1", **_oauth_token_kwargs())
+    assert (await manager.verify_token(token)).is_valid
+
+    async with manager.app_state.db_manager.session() as session:
+        grant = await session.get(OAuthGrant, 7)
+        grant.set_deadline(BootDeadline("boot-a", 0.0, 0.0, 1.0))
+        await session.commit()
+
+    assert not (await manager.verify_token(token)).is_valid
 
 
 @pytest.mark.asyncio

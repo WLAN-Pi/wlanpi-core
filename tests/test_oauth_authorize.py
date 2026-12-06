@@ -405,6 +405,7 @@ def test_loopback_redirect_may_change_port(live):
         "http://user:pass@127.0.0.1:5555/callback",
         "http://@127.0.0.1:5555/callback",
         "http://127.0.0.1:5555/callback#frag",
+        "http://127.0.0.1:5555/callback#",
     ],
 )
 def test_loopback_redirect_rejects_userinfo_and_fragment(live, uri):

@@ -6,10 +6,9 @@ core.oauth.OAuthRoute).
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 
-from wlanpi_core.core.config import settings
 from wlanpi_core.core.oauth import (
     NO_STORE,
     OAuthRoute,
@@ -19,6 +18,7 @@ from wlanpi_core.core.oauth import (
     parse_token_form,
     register_dynamic_client,
     registration_response,
+    require_dcr_enabled,
     require_oauth_enabled,
     revoke_token,
 )
@@ -32,6 +32,10 @@ router = APIRouter(
 
 OAUTH_ERROR_RESPONSE = {
     "description": 'RFC 6749 error: `{"error": "...", "error_description": "..."}`'
+}
+BUSY_RESPONSE = {
+    "description": "temporarily_unavailable: too many requests are writing; "
+    "retry after `Retry-After` seconds"
 }
 
 
@@ -55,7 +59,8 @@ async def oauth_metadata() -> dict[str, Any]:
     status_code=201,
     summary="Register an OAuth public client (RFC 7591)",
     dependencies=[
-        Depends(rate_limit("10/hour", scope="oauth_register", key=address_key))
+        Depends(require_dcr_enabled),
+        Depends(rate_limit("10/hour", scope="oauth_register", key=address_key)),
     ],
     responses={
         400: OAUTH_ERROR_RESPONSE,
@@ -63,6 +68,7 @@ async def oauth_metadata() -> dict[str, Any]:
         429: {
             "description": "Rate limit (10 per hour per address) or client cap reached"
         },
+        503: BUSY_RESPONSE,
     },
 )
 async def oauth_register(request: Request) -> JSONResponse:
@@ -77,8 +83,6 @@ async def oauth_register(request: Request) -> JSONResponse:
     clients the least recently used client with no live grant is removed;
     when there is none the answer is 429.
     """
-    if not settings.OAUTH_DCR_ENABLED:
-        raise HTTPException(status_code=404, detail="Not Found")
     metadata = parse_registration(await request.body())
     client_id = await register_dynamic_client(request.app.state.db_manager, metadata)
     return JSONResponse(
@@ -98,7 +102,10 @@ async def oauth_register(request: Request) -> JSONResponse:
         400: OAUTH_ERROR_RESPONSE,
         401: {"description": "invalid_client: unknown client_id"},
         429: {"description": "Rate limit (30 per minute per address)"},
-        503: {"description": "AUTH_CLOCK_NOT_SET: rebooted and the clock is not set"},
+        503: {
+            "description": "AUTH_CLOCK_NOT_SET: rebooted and the clock is not set; "
+            "or temporarily_unavailable with `Retry-After`: too many requests are writing"
+        },
     },
 )
 async def oauth_token(request: Request) -> JSONResponse:
@@ -135,6 +142,7 @@ async def oauth_token(request: Request) -> JSONResponse:
         400: OAUTH_ERROR_RESPONSE,
         401: {"description": "invalid_client: unknown client_id"},
         429: {"description": "Rate limit (30 per minute per address)"},
+        503: BUSY_RESPONSE,
     },
 )
 async def oauth_revoke(request: Request) -> Response:

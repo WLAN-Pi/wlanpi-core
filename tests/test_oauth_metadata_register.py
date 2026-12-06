@@ -138,6 +138,7 @@ def test_any_loopback_port_is_accepted(server, uri):
         "http://192.0.2.1/cb",
         "http://user@localhost/cb",
         "http://localhost/cb#frag",
+        "http://localhost/cb#",
         "javascript:alert(1)",
         "http://localhost:99999/cb",
     ],
@@ -200,7 +201,8 @@ def test_redirect_uris_must_be_a_short_list(server, uris):
 def test_registration_disabled_is_404_and_unadvertised(server, monkeypatch):
     monkeypatch.setattr(config_module.settings, "OAUTH_DCR_ENABLED", False)
 
-    assert _register(server).status_code == 404
+    for _ in range(11):
+        assert _register(server).status_code == 404
     assert "registration_endpoint" not in server.get(METADATA).json()
 
 

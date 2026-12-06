@@ -147,6 +147,12 @@ async def require_oauth_enabled() -> None:
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+async def require_dcr_enabled() -> None:
+    """Answer 404 while OAUTH_DCR_ENABLED is false, before the rate limit counts."""
+    if not settings.OAUTH_DCR_ENABLED:
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 class OAuthRoute(APIRoute):
     """Route class for /oauth/*: every error is an RFC 6749 JSON body, never 422.
 
@@ -227,7 +233,8 @@ def validate_redirect_uri(uri: Any) -> str:
     except ValueError:
         raise OAuthError("invalid_redirect_uri", "Malformed redirect URI") from None
     host = (parts.hostname or "").lower()
-    if parts.username is not None or parts.password is not None or parts.fragment:
+    # "#" in uri, not parts.fragment: an empty fragment ("...#") is still one.
+    if parts.username is not None or parts.password is not None or "#" in uri:
         raise OAuthError(
             "invalid_redirect_uri", "Redirect URIs may not carry userinfo or a fragment"
         )
@@ -509,7 +516,7 @@ def redirect_uri_matches(requested: str, registered: list[str]) -> bool:
             return False
     except ValueError:
         return False
-    if want.username is not None or want.password is not None or want.fragment:
+    if want.username is not None or want.password is not None or "#" in requested:
         return False
     for candidate in registered:
         have = urlsplit(candidate)
@@ -924,7 +931,7 @@ async def grant_still_allowed(session: AsyncSession, grant_id: int) -> bool:
     """
     repo = OAuthRepository(session)
     grant = await repo.get_grant(grant_id)
-    if grant is None or grant.revoked:
+    if grant is None or grant.revoked or _deadline_passed(grant):
         return False
     checked = _account_checks.get(grant.username)
     # A cached answer that refuses this grant may predate it (a sign-in right
