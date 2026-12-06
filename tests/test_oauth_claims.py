@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from starlette.websockets import WebSocketDisconnect
 
 import wlanpi_core.core.config as config_module
@@ -89,6 +89,25 @@ async def test_oauth_claims_are_issued_and_exposed(manager):
     assert result.client_id == "client-1"
     assert result.grant_id == 7
     assert result.device_id == "oauth:client-1"
+
+
+@pytest.mark.asyncio
+async def test_verifying_an_oauth_token_only_reads_the_database(manager):
+    """The per-use account check must not add a write to every request."""
+    token = await manager.create_token("oauth:client-1", **_oauth_token_kwargs())
+    statements = []
+    engine = manager.app_state.db_manager._engine.sync_engine
+    event.listen(
+        engine,
+        "before_cursor_execute",
+        lambda conn, cursor, statement, *rest: statements.append(statement),
+    )
+
+    for _ in range(3):
+        assert (await manager.verify_token(token)).is_valid
+
+    assert statements
+    assert all(statement.lstrip().startswith("SELECT") for statement in statements)
 
 
 @pytest.mark.asyncio
