@@ -14,6 +14,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
@@ -46,6 +47,7 @@ from wlanpi_core.core.logging import configure_logging, get_logger
 from wlanpi_core.core.middleware import ActivityMiddleware
 from wlanpi_core.core.oauth import (
     cleanup_expired,
+    database_is_busy,
     ensure_first_party_clients,
     oauth_http_exception_handler,
 )
@@ -758,6 +760,18 @@ def create_app(debug: bool = False) -> FastAPI:
         log.error(f"Database error: {exc}", exc_info=True)
         return JSONResponse(
             status_code=503, content={"detail": "Service temporarily unavailable"}
+        )
+
+    @app.exception_handler(OperationalError)
+    async def database_busy_handler(
+        request: Request, exc: OperationalError
+    ) -> JSONResponse:
+        if not database_is_busy(exc):
+            raise exc
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Service temporarily unavailable"},
+            headers={"Retry-After": "1"},
         )
 
     app.add_exception_handler(AuthClockNotSetError, auth_clock_not_set_handler)

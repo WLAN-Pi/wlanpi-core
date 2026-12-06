@@ -2,6 +2,7 @@
 
 import logging
 import os
+import sqlite3
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -10,6 +11,7 @@ import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select
+from sqlalchemy.exc import OperationalError
 from starlette.websockets import WebSocketDisconnect
 
 import wlanpi_core.core.config as config_module
@@ -242,6 +244,22 @@ def test_capture_websocket_enforces_audience(live, kwargs, code):
             with pytest.raises(WebSocketDisconnect) as exc:
                 websocket.receive_json()
             assert exc.value.code == WS_AUTH_CLOSE_CODE
+
+
+def test_api_call_during_a_database_lock_timeout_is_503(live, monkeypatch):
+    token = live.mint("device-a")
+
+    async def _busy(*args, **kwargs):
+        raise OperationalError(
+            "SELECT", {}, sqlite3.OperationalError("database is locked")
+        )
+
+    monkeypatch.setattr(app.state.token_manager, "verify_token", _busy)
+
+    resp = live.client.get(USB, headers=_bearer(token))
+
+    assert resp.status_code == 503
+    assert resp.headers["Retry-After"] == "1"
 
 
 def test_oauth_token_cannot_mint_a_legacy_token(live):
