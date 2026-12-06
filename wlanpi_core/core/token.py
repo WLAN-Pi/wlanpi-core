@@ -530,6 +530,8 @@ class TokenManager:
                     raise JWTError("Invalid device ID")
                 if str(payload["kid"]) != str(token_model.key_id):
                     raise JWTError("Invalid signing key claim")
+                if "cid" in payload and not settings.OAUTH_ENABLED:
+                    raise JWTError("OAuth is disabled")
                 self._validate_audience(payload)
                 self._validate_lifetime(payload)
             except (JoseError, JWTError, SecurityInitError) as exc:

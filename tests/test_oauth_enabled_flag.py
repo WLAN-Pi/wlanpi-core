@@ -88,3 +88,20 @@ def test_reenabling_restores_the_flow(live, monkeypatch):
     monkeypatch.setattr(config_module.settings, "OAUTH_ENABLED", True)
     tokens = core8._login(live)
     assert core8._api(live, tokens["access_token"]) == 200
+
+
+def test_disabled_refuses_oauth_tokens_issued_before_and_keeps_legacy_ones(
+    live, monkeypatch
+):
+    tokens = core8._login(live)
+    legacy = live.mint()
+    assert core8._api(live, tokens["access_token"]) == 200
+
+    monkeypatch.setattr(config_module.settings, "OAUTH_ENABLED", False)
+
+    assert core8._api(live, tokens["access_token"]) == 401
+    assert core8._api(live, legacy) == 200
+
+    monkeypatch.setattr(config_module.settings, "OAUTH_ENABLED", True)
+
+    assert core8._api(live, tokens["access_token"]) == 200
