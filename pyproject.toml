@@ -89,6 +89,7 @@ select = [
     "E", "W", "F", "I", "B", "BLE", "C4", "UP", "RUF",
     "D100", "D101", "D102", "D103", "D104", "D105", "D106",
     "D200", "D205", "D209", "D401", "D415",
+    "PGH003", "PGH004",
 ]
 # E501: ruff format owns line length. BLE001: boundaries catch Exception and return 500/503.
 ignore = ["E501", "BLE001"]
