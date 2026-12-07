@@ -175,9 +175,6 @@ def _rows(live, model):
     return live.client.portal.call(_count)
 
 
-# --- access ---------------------------------------------------------------
-
-
 def test_non_localhost_caller_is_403(live):
     remote = TestClient(app, client=("192.0.2.7", 50000))
 
@@ -225,9 +222,6 @@ def test_every_internal_route_requires_the_webui(live, path):
         resp = live.client.post(url, json={}, headers=other)
 
     assert resp.status_code == 403
-
-
-# --- contract shapes -------------------------------------------------------
 
 
 def test_authorize_returns_request_id_and_is_dynamic(live):
@@ -376,9 +370,6 @@ def test_pending_requests_of_one_client_are_capped_oldest_first(live, monkeypatc
     assert _pending(live, request_ids[-1]).status_code == 200
 
 
-# --- RFC 6749 4.1.2.1 validation order -------------------------------------
-
-
 def test_lock_wait_timeout_is_503_not_500(live, monkeypatch):
     async def _busy(*args, **kwargs):
         raise OperationalError(
@@ -451,9 +442,6 @@ def test_wrong_response_type_redirects(live):
     )
 
 
-# --- resource and scope ------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "resource",
     [
@@ -516,9 +504,6 @@ def test_omitted_scope_is_wlanpi(live):
 @pytest.mark.parametrize("scope", ["admin", "wlanpi admin"])
 def test_other_scopes_redirect_invalid_scope(live, scope):
     _redirected_error(_authorize(live, scope=scope), "invalid_scope")
-
-
-# --- pending requests and codes ----------------------------------------------
 
 
 def test_pending_request_is_stored_by_hash_only(live):

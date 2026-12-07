@@ -186,9 +186,6 @@ def _grant_revoked(live):
     return grant.revoked
 
 
-# --- rotation and reuse --------------------------------------------------------
-
-
 def test_refresh_rotates_the_refresh_token(live, clocks):
     first = _login(live)
 
@@ -278,9 +275,6 @@ def test_unknown_client_on_refresh_is_invalid_client(live):
     )
 
 
-# --- deadlines and the clock ---------------------------------------------------
-
-
 def test_refresh_token_expires_after_thirty_days(live, clocks):
     tokens = _login(live)
     clocks["boottime"] += 30 * DAY
@@ -317,13 +311,10 @@ def test_reboot_with_clock_unset_is_503_and_revokes_nothing(live, clocks):
     assert _refresh(live, tokens["refresh_token"]).status_code == 200
 
 
-# --- account changes ------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "status",
     [
-        # Removed from sudo, or locked/expired: _account_status reports inactive.
+        # Not in sudo, or locked/expired: _account_status reports inactive.
         PAMAccountResponse(active=False, password_fingerprint="fp1"),
         PAMAccountResponse(active=False, password_fingerprint=None),
         # Password changed over SSH.
@@ -423,9 +414,6 @@ def test_password_change_leaves_other_users_grants(live):
     assert not _grant_revoked(live)
 
 
-# --- /oauth/revoke --------------------------------------------------------------
-
-
 def test_revoking_a_refresh_token_kills_its_access_token(live):
     tokens = _login(live)
     assert _api(live, tokens["access_token"]) == 200
@@ -511,9 +499,6 @@ def test_revoke_json_body_is_400_not_422(live):
     resp = live.client.post("/oauth/revoke", json={"token": "x"})
 
     _error(resp, "invalid_request")
-
-
-# --- cleanup --------------------------------------------------------------------
 
 
 def _set_last_used(live, client_id, when):

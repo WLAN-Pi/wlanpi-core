@@ -411,8 +411,6 @@ async def ensure_first_party_clients(db_manager: DatabaseManager) -> None:
             await session.commit()
 
 
-# --- Authorization endpoint backend ----------------------------------------
-
 PENDING_REQUEST_LIFETIME_S = 600
 MAX_PENDING_PER_CLIENT = 50
 CODE_LIFETIME_S = 60
@@ -721,8 +719,6 @@ async def decide(
         client.last_used_at = datetime.now(UTC)
     return client_redirect_url(request.redirect_uri, {"code": code}, request.state)
 
-
-# --- Token endpoint ----------------------------------------------------------
 
 ACCESS_TOKEN_LIFETIME_S = 3600
 REFRESH_TOKEN_LIFETIME_S = 30 * 24 * 3600
@@ -1073,9 +1069,6 @@ async def revoke_user_grants(db_manager: DatabaseManager, username: str) -> int:
     return count
 
 
-# --- Connected apps ----------------------------------------------------------
-
-
 async def list_user_grants(
     db_manager: DatabaseManager, username: str
 ) -> list[dict[str, Any]]:
@@ -1114,8 +1107,6 @@ async def revoke_user_grant(
         await session.commit()
     return True
 
-
-# --- Cleanup -----------------------------------------------------------------
 
 DCR_IDLE_LIFETIME = timedelta(days=30)
 
