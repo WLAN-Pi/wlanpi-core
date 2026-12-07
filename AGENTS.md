@@ -11,8 +11,8 @@ Read this first. WORKFLOW.md covers setup, building, and releases.
   `comment_lint.py` from WLAN-Pi/developers; `comment-ok: <reason>` on a line
   allows a real exception.
 - Prove it works: nothing is done until it is verified. Fill in the
-  Verification section of the PR template with the commands you ran, what
-  they showed, and what you did not run.
+  "How it was verified" section of the PR template with the commands you
+  ran, what they showed, and what you did not run.
 
 ## Branch and PR rules
 
