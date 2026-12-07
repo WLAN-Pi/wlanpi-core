@@ -50,7 +50,11 @@ Every URL is built from `OAUTH_ISSUER`, never from the request's `Host` header.
 
 ### Authorization request
 
-Sent to the WebUI, which posts it to core. An unknown client or an unregistered redirect URI shows an error page, because RFC 6749 section 4.1.2.1 forbids redirecting there. Every later error is redirected to the client with `error`, `state` and `iss`.
+Sent to the WebUI. A signed-out browser signs in first: the WebUI keeps the query for up to 10 minutes on this boot and posts it to core after sign-in. While the browser is signed out, a query longer than 2048 bytes (URL-encoded) gets a 400 error page. A signed-in browser has no such limit.
+
+An unknown client or an unregistered redirect URI shows an error page, because RFC 6749 section 4.1.2.1 forbids redirecting there. Every later error is redirected to the client with `error`, `state` and `iss`. Both kinds of error appear after sign-in.
+
+Each consent page decides the request that it shows, so two requests open in one browser stay separate. Every response from `/oauth/authorize` carries `Cache-Control: no-store`.
 
 | Parameter | Rule |
 |---|---|
