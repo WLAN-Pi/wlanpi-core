@@ -112,7 +112,10 @@ than committing a red tree and planning to repair it later.
   Monitors and other interfaces on that phy move with it
   (`wlanpi_core/services/network_namespace_service.py:923-986`). Look an
   interface up in its namespace, not only in the root one.
-- The API allows 90 requests per minute by default (`wlanpi_core/app.py:757`).
+- The API allows 90 requests per minute by default (`wlanpi_core/core/rate_limit.py:32`),
+  counted per device id for bearer callers and per client address otherwise;
+  localhost HMAC callers and the WebUI's `wlanpi-webui` token from localhost
+  are exempt.
   A tool that polls needs gaps between calls, or it gets 429.
 
 ## Writing tests

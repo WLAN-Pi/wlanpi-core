@@ -3,6 +3,9 @@ Description=wlanpi-core gunicorn socket
 
 [Socket]
 ListenStream=/run/wlanpi_core.sock
+# nginx (www-data) is the only non-root client.
+SocketMode=0660
+SocketGroup=www-data
 
 [Install]
 WantedBy=sockets.target

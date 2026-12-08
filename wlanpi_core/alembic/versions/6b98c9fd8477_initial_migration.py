@@ -24,7 +24,8 @@ def upgrade() -> None:
     sa.Column('last_seen', sa.DATETIME(), nullable=True),
     sa.Column('created_at', sa.DATETIME(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
     sa.Column('updated_at', sa.DATETIME(), nullable=True),
-    sa.PrimaryKeyConstraint('device_id', name='pk_devices')
+    sa.PrimaryKeyConstraint('device_id', name='pk_devices'),
+    if_not_exists=True
     )
     op.create_table('signing_keys',
     sa.Column('id', sa.INTEGER(), nullable=False),
@@ -33,7 +34,8 @@ def upgrade() -> None:
     sa.Column('created_at', sa.DATETIME(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
     sa.Column('updated_at', sa.DATETIME(), nullable=True),
     sa.PrimaryKeyConstraint('id', name='pk_signing_keys'),
-    sa.UniqueConstraint('key', name='uq_signing_keys_key')
+    sa.UniqueConstraint('key', name='uq_signing_keys_key'),
+    if_not_exists=True
     )
     op.create_table('tokens',
     sa.Column('id', sa.INTEGER(), nullable=False),
@@ -47,7 +49,8 @@ def upgrade() -> None:
     sa.ForeignKeyConstraint(['device_id'], ['devices.device_id'], name='fk_tokens_device_id_devices'),
     sa.ForeignKeyConstraint(['key_id'], ['signing_keys.id'], name='fk_tokens_key_id_signing_keys'),
     sa.PrimaryKeyConstraint('id', name='pk_tokens'),
-    sa.UniqueConstraint('token', name='uq_tokens_token')
+    sa.UniqueConstraint('token', name='uq_tokens_token'),
+    if_not_exists=True
     )
     op.create_table('device_stats',
     sa.Column('device_id', sa.VARCHAR(), nullable=False),
@@ -58,7 +61,8 @@ def upgrade() -> None:
     sa.Column('created_at', sa.DATETIME(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
     sa.Column('updated_at', sa.DATETIME(), nullable=True),
     sa.ForeignKeyConstraint(['device_id'], ['devices.device_id'], name='fk_device_stats_device_id_devices'),
-    sa.PrimaryKeyConstraint('device_id', name='pk_device_stats')
+    sa.PrimaryKeyConstraint('device_id', name='pk_device_stats'),
+    if_not_exists=True
     )
     op.create_table('device_activity',
     sa.Column('id', sa.INTEGER(), nullable=False),
@@ -68,7 +72,8 @@ def upgrade() -> None:
     sa.Column('created_at', sa.DATETIME(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
     sa.Column('updated_at', sa.DATETIME(), nullable=True),
     sa.ForeignKeyConstraint(['device_id'], ['devices.device_id'], name='fk_device_activity_device_id_devices'),
-    sa.PrimaryKeyConstraint('id', name='pk_device_activity')
+    sa.PrimaryKeyConstraint('id', name='pk_device_activity'),
+    if_not_exists=True
     )
     op.create_table('device_activity_recent',
     sa.Column('id', sa.INTEGER(), nullable=False),
@@ -78,7 +83,8 @@ def upgrade() -> None:
     sa.Column('created_at', sa.DATETIME(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
     sa.Column('updated_at', sa.DATETIME(), nullable=True),
     sa.ForeignKeyConstraint(['device_id'], ['devices.device_id'], name='fk_device_activity_recent_device_id_devices'),
-    sa.PrimaryKeyConstraint('id', name='pk_device_activity_recent')
+    sa.PrimaryKeyConstraint('id', name='pk_device_activity_recent'),
+    if_not_exists=True
     )
 
 
