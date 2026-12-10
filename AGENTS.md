@@ -13,6 +13,9 @@ Read this first. WORKFLOW.md covers setup, building, and releases.
 - Prove it works: nothing is done until it is verified. Fill in the
   "How it was verified" section of the PR template with the commands you
   ran, what they showed, and what you did not run.
+- Document architectural decisions that are consequential or difficult to
+  infer from the code. Explain why they were made, what constraints they
+  impose and when relevant, their trade-offs. Remove obsolete decisions.
 
 ## Branch and PR rules
 
