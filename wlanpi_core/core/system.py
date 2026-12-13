@@ -1,5 +1,6 @@
 """System-level helpers for interface monitoring."""
 
+import re
 import subprocess
 import time
 from threading import Thread
@@ -21,6 +22,7 @@ class SystemManager:
         self.iface_name = iface_name
         self.exclusions = exclusions if exclusions is not None else []
         self.sync_monitor_interfaces()
+        Thread(target=self._watch_iwlwifi_links, daemon=True).start()
 
     def _run(
         self,
@@ -137,6 +139,72 @@ class SystemManager:
             log.error(f"Failed to create monitor interface {mon}")
             return None
 
+    def _up_core_monitors_beside(self, iface: str, up: dict[str, bool]) -> list[str]:
+        """Return the core monitors up in `up` on iface's phy, for a managed iwlwifi iface."""
+        types = self._get_interfaces_by_type()
+        if types.get(iface) != "managed" or self._get_driver(iface) != "iwlwifi":
+            return []
+        index = self._get_wiphy_index(iface)
+        return [
+            name
+            for name, typ in types.items()
+            if typ == "monitor"
+            and self._is_core_monitor(name)
+            and self._get_wiphy_index(name) == index
+            and up.get(name, False)
+        ]
+
+    def _reopen_with_monitors_down(self, iface: str, monitors: list[str]) -> None:
+        log.info(f"{iface} came up while {', '.join(monitors)} was up; reopening it")
+        for mon in monitors:
+            self._iface_down(mon)
+        self._iface_down(iface)
+        self._iface_up(iface)
+        for mon in monitors:
+            self._iface_up(mon)
+
+    def _watch_iwlwifi_links(self) -> None:
+        """Reopen an iwlwifi wlanN that comes up while its monitor is up.
+
+        BE200 firmware asserts on the next scan of a managed interface opened
+        while a monitor on its radio is up; opened with the monitor down, it
+        scans cleanly (wlanpi-kernel#82). Core's own scans take the monitor
+        down first (#314); this covers everything else, such as `ip link set
+        wlan0 up` by hand.
+        """
+        try:
+            proc = subprocess.Popen(
+                [IP_FILE, "-o", "monitor", "link"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+        except OSError as e:
+            log.warning(f"Not watching iwlwifi links: {e}")
+            return
+        listing = self._run([IP_FILE, "-o", "link", "show"], capture_output=True)
+        up: dict[str, bool] = {}
+        for line in (listing or "").splitlines():
+            name, flags = _link_name_flags(line)
+            if name:
+                up[name] = "UP" in flags
+        quiet_until: dict[str, float] = {}
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            name, flags = _link_name_flags(line)
+            if not name:
+                continue
+            now_up = "UP" in flags
+            came_up = now_up and not up.get(name, False)
+            up[name] = now_up
+            # The reopen's own down and up come back as events; skip them.
+            if not came_up or time.monotonic() < quiet_until.get(name, 0.0):
+                continue
+            monitors = self._up_core_monitors_beside(name, up)
+            if monitors:
+                self._reopen_with_monitors_down(name, monitors)
+                quiet_until[name] = time.monotonic() + 2
+
     def _is_core_monitor(self, name: str) -> bool:
         # Only <iface_name><digits>: another tool may name a monitor wlanpi-prof (#372).
         return (
@@ -209,3 +277,14 @@ class SystemManager:
                     Thread(target=background_scan_with_timeout, daemon=True).start()
                 else:
                     self._iface_down(iface)
+
+
+_LINK_RE = re.compile(r"^\d+:\s+([^:@\s]+)[^<]*<([^>]*)>")
+
+
+def _link_name_flags(line: str) -> tuple[str, set[str]]:
+    """Return the name and flags of one `ip -o link` line, or ("", set())."""
+    match = _LINK_RE.match(line)
+    if not match:
+        return "", set()
+    return match[1], set(match[2].split(","))

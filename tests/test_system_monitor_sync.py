@@ -159,3 +159,81 @@ def test_supports_monitor_reads_iw_phy_interface_modes(mocker, output, expected)
     mocker.patch.object(manager, "_run", return_value=output)
 
     assert manager._supports_monitor("2") is expected
+
+
+def _watch(mocker, events, driver="iwlwifi", mon_up=True, wlan0_type="managed"):
+    """Run _watch_iwlwifi_links over `ip -o monitor link` lines; return the link commands."""
+    links = {
+        "wlan0": "3: wlan0: <BROADCAST,MULTICAST> mtu 1500",
+        "wlanpi0": "5: wlanpi0: <BROADCAST,MULTICAST%s> mtu 1500"
+        % (",UP,LOWER_UP" if mon_up else ""),
+    }
+    calls = []
+
+    def fake_run(cmd, capture_output=False, suppress_output=False):
+        calls.append(cmd)
+        if cmd[1:] == ["-o", "link", "show"]:
+            return "\n".join(links.values())
+        if cmd[1:4] == ["-o", "link", "show"]:
+            return links[cmd[4]]
+        if cmd[1:] == ["dev"]:
+            return f"phy#0\n\tInterface wlanpi0\n\t\ttype monitor\n\tInterface wlan0\n\t\ttype {wlan0_type}\n"
+        if cmd[1] == "dev" and cmd[3:] == ["info"]:
+            return f"Interface {cmd[2]}\n\twiphy 0\n"
+        if cmd[1:2] == ["-i"]:
+            return f"driver: {driver}\n"
+        return True
+
+    manager = object.__new__(system.SystemManager)
+    manager.iface_name = "wlanpi"
+    manager.exclusions = []
+    mocker.patch.object(manager, "_run", side_effect=fake_run)
+    popen = mocker.patch.object(system.subprocess, "Popen")
+    popen.return_value.stdout = iter(events)
+    manager._watch_iwlwifi_links()
+    return [c[3:5] for c in calls if c[1:3] == ["link", "set"]]
+
+
+WLAN0_UP = "3: wlan0: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500\n"
+WLAN0_DOWN = "3: wlan0: <BROADCAST,MULTICAST> mtu 1500\n"
+
+
+def test_iwlwifi_up_beside_up_monitor_is_reopened_with_monitor_down(mocker):
+    sets = _watch(mocker, [WLAN0_UP])
+
+    assert sets == [
+        ["wlanpi0", "down"],
+        ["wlan0", "down"],
+        ["wlan0", "up"],
+        ["wlanpi0", "up"],
+    ]
+
+
+def test_events_from_the_reopen_do_not_reopen_again(mocker):
+    sets = _watch(mocker, [WLAN0_UP, WLAN0_DOWN, WLAN0_UP])
+
+    assert len(sets) == 4
+
+
+def test_up_beside_down_monitor_is_left_alone(mocker):
+    assert _watch(mocker, [WLAN0_UP], mon_up=False) == []
+
+
+def test_other_drivers_are_left_alone(mocker):
+    assert _watch(mocker, [WLAN0_UP], driver="mt7921e") == []
+
+
+WLANPI0_DOWN = "5: wlanpi0: <BROADCAST,MULTICAST> mtu 1500\n"
+WLANPI0_UP = "5: wlanpi0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n"
+
+
+def test_core_monitor_coming_up_is_left_alone(mocker):
+    assert _watch(mocker, [WLANPI0_DOWN, WLANPI0_UP]) == []
+
+
+def test_up_while_monitor_was_down_is_left_alone(mocker):
+    assert _watch(mocker, [WLANPI0_DOWN, WLAN0_UP, WLANPI0_UP]) == []
+
+
+def test_access_point_is_left_alone(mocker):
+    assert _watch(mocker, [WLAN0_UP], wlan0_type="AP") == []
