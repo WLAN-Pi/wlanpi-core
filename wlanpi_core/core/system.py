@@ -6,7 +6,7 @@ import time
 from threading import Thread
 from typing import Any
 
-from wlanpi_core.constants import ETHTOOL_FILE, IP_FILE, IW_FILE
+from wlanpi_core.constants import ETHTOOL_FILE, IP_FILE, IW_FILE, STDBUF_FILE
 from wlanpi_core.core.logging import get_logger
 
 log = get_logger(__name__)
@@ -56,22 +56,26 @@ class SystemManager:
                 log.warning("System command timed out")
             return None if capture_output else False
 
-    def _iface_up(self, name: str) -> Any | None:
-        return self._run([IP_FILE, "link", "set", name, "up"])
+    def _iface_up(self, name: str, namespace: str | None = None) -> Any | None:
+        return self._run(_in_netns(namespace, [IP_FILE, "link", "set", name, "up"]))
 
-    def _iface_down(self, name: str) -> Any | None:
-        return self._run([IP_FILE, "link", "set", name, "down"])
+    def _iface_down(self, name: str, namespace: str | None = None) -> Any | None:
+        return self._run(_in_netns(namespace, [IP_FILE, "link", "set", name, "down"]))
 
-    def _get_driver(self, name: str) -> str | None:
-        output = self._run([ETHTOOL_FILE, "-i", name], capture_output=True)
+    def _get_driver(self, name: str, namespace: str | None = None) -> str | None:
+        output = self._run(
+            _in_netns(namespace, [ETHTOOL_FILE, "-i", name]), capture_output=True
+        )
         if output:
             for line in output.splitlines():
                 if line.lower().startswith("driver:"):
                     return line.split(":")[1].strip()
         return None
 
-    def _get_wiphy_index(self, name: str) -> str | None:
-        output = self._run([IW_FILE, "dev", name, "info"], capture_output=True)
+    def _get_wiphy_index(self, name: str, namespace: str | None = None) -> str | None:
+        output = self._run(
+            _in_netns(namespace, [IW_FILE, "dev", name, "info"]), capture_output=True
+        )
         if output:
             for line in output.splitlines():
                 if "wiphy" in line:
@@ -99,8 +103,8 @@ class SystemManager:
                 in_modes = False
         return not found_modes
 
-    def _get_interfaces_by_type(self) -> dict[str, str]:
-        output = self._run([IW_FILE, "dev"], capture_output=True)
+    def _get_interfaces_by_type(self, namespace: str | None = None) -> dict[str, str]:
+        output = self._run(_in_netns(namespace, [IW_FILE, "dev"]), capture_output=True)
         interfaces: dict[str, str] = {}
         current_iface: str | None = None
         if not output:
@@ -139,49 +143,114 @@ class SystemManager:
             log.error(f"Failed to create monitor interface {mon}")
             return None
 
-    def _up_core_monitors_beside(self, iface: str, up: dict[str, bool]) -> list[str]:
-        types = self._get_interfaces_by_type()
-        if types.get(iface) != "managed" or self._get_driver(iface) != "iwlwifi":
+    def _up_core_monitors_beside(
+        self, iface: str, up: dict[str, bool], namespace: str | None
+    ) -> list[str]:
+        types = self._get_interfaces_by_type(namespace)
+        if (
+            types.get(iface) != "managed"
+            or self._get_driver(iface, namespace) != "iwlwifi"
+        ):
             return []
-        index = self._get_wiphy_index(iface)
+        index = self._get_wiphy_index(iface, namespace)
         return [
             name
             for name, typ in types.items()
             if typ == "monitor"
             and self._is_core_monitor(name)
-            and self._get_wiphy_index(name) == index
+            and self._get_wiphy_index(name, namespace) == index
             and up.get(name, False)
         ]
 
-    def _reopen_with_monitors_down(self, iface: str, monitors: list[str]) -> None:
-        log.info(f"{iface} came up while {', '.join(monitors)} was up; reopening it")
+    def _reopen_with_monitors_down(
+        self, iface: str, monitors: list[str], namespace: str | None
+    ) -> None:
+        log.info(
+            f"{iface} came up while {', '.join(monitors)} was up in "
+            f"{namespace or 'root'}; reopening it"
+        )
         for mon in monitors:
-            self._iface_down(mon)
-        self._iface_down(iface)
-        self._iface_up(iface)
+            self._iface_down(mon, namespace)
+        self._iface_down(iface, namespace)
+        self._iface_up(iface, namespace)
         for mon in monitors:
-            self._iface_up(mon)
+            self._iface_up(mon, namespace)
 
     def _watch_iwlwifi_links(self) -> None:
         """BE200 firmware asserts on a scan of a wlanN opened while its monitor is up."""
+        root = self._open_link_monitor(None)
+        if root is not None:
+            Thread(
+                target=self._reopen_on_link_events, args=(root, None), daemon=True
+            ).start()
+        self._follow_namespaces()
+
+    def _open_link_monitor(self, namespace: str | None) -> subprocess.Popen[str] | None:
         try:
-            proc = subprocess.Popen(
-                [IP_FILE, "-o", "monitor", "link"],
+            return subprocess.Popen(
+                _in_netns(namespace, [IP_FILE, "-o", "monitor", "link"]),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
             )
         except OSError as e:
-            log.warning(f"Not watching iwlwifi links: {e}")
+            log.warning(f"Not watching links in {namespace or 'root'}: {e}")
+            return None
+
+    def _follow_namespaces(self) -> None:
+        try:
+            # ip netns monitor does not flush stdout, so a pipe gets no event lines without stdbuf.
+            events = subprocess.Popen(
+                [STDBUF_FILE, "-oL", IP_FILE, "netns", "monitor"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+        except OSError as e:
+            log.warning(f"Not watching links in new namespaces: {e}")
+            events = None
+        watchers: dict[str, subprocess.Popen[str]] = {}
+        listing = self._run([IP_FILE, "netns", "list"], capture_output=True)
+        for line in (listing or "").splitlines():
+            if line.strip():
+                self._watch_namespace(line.split()[0], watchers)
+        if events is None or events.stdout is None:
             return
-        listing = self._run([IP_FILE, "-o", "link", "show"], capture_output=True)
+        for line in events.stdout:
+            action, _, namespace = line.strip().partition(" ")
+            if action == "add":
+                self._watch_namespace(namespace, watchers)
+            elif action == "delete" and namespace in watchers:
+                # The link monitor holds the namespace open, which would keep its phy from returning to root.
+                watchers.pop(namespace).terminate()
+
+    def _watch_namespace(
+        self, namespace: str, watchers: dict[str, subprocess.Popen[str]]
+    ) -> None:
+        if namespace in watchers:
+            return
+        proc = self._open_link_monitor(namespace)
+        if proc is None:
+            return
+        watchers[namespace] = proc
+        Thread(
+            target=self._reopen_on_link_events, args=(proc, namespace), daemon=True
+        ).start()
+
+    def _reopen_on_link_events(
+        self, proc: subprocess.Popen[str], namespace: str | None
+    ) -> None:
+        listing = self._run(
+            _in_netns(namespace, [IP_FILE, "-o", "link", "show"]), capture_output=True
+        )
         up: dict[str, bool] = {}
         for line in (listing or "").splitlines():
             name, flags = _link_name_flags(line)
             if name:
                 up[name] = "UP" in flags
         quiet_until: dict[str, float] = {}
-        assert proc.stdout is not None
+        if proc.stdout is None:
+            return
         for line in proc.stdout:
             name, flags = _link_name_flags(line)
             if not name:
@@ -191,9 +260,9 @@ class SystemManager:
             up[name] = now_up
             if not came_up or time.monotonic() < quiet_until.get(name, 0.0):
                 continue
-            monitors = self._up_core_monitors_beside(name, up)
+            monitors = self._up_core_monitors_beside(name, up, namespace)
             if monitors:
-                self._reopen_with_monitors_down(name, monitors)
+                self._reopen_with_monitors_down(name, monitors, namespace)
                 quiet_until[name] = time.monotonic() + 2
 
     def _is_core_monitor(self, name: str) -> bool:
@@ -271,6 +340,12 @@ class SystemManager:
 
 
 _LINK_RE = re.compile(r"^\d+:\s+([^:@\s]+)[^<]*<([^>]*)>")
+
+
+def _in_netns(namespace: str | None, cmd: list[str]) -> list[str]:
+    if namespace is None:
+        return cmd
+    return [IP_FILE, "netns", "exec", namespace, *cmd]
 
 
 def _link_name_flags(line: str) -> tuple[str, set[str]]:

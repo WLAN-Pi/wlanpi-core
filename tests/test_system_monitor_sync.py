@@ -161,7 +161,9 @@ def test_supports_monitor_reads_iw_phy_interface_modes(mocker, output, expected)
     assert manager._supports_monitor("2") is expected
 
 
-def _watch(mocker, events, driver="iwlwifi", mon_up=True, wlan0_type="managed"):
+def _watch(
+    mocker, events, driver="iwlwifi", mon_up=True, wlan0_type="managed", namespace=None
+):
     links = {
         "wlan0": "3: wlan0: <BROADCAST,MULTICAST> mtu 1500",
         "wlanpi0": "5: wlanpi0: <BROADCAST,MULTICAST%s> mtu 1500"
@@ -171,10 +173,11 @@ def _watch(mocker, events, driver="iwlwifi", mon_up=True, wlan0_type="managed"):
 
     def fake_run(cmd, capture_output=False, suppress_output=False):
         calls.append(cmd)
+        if namespace is not None:
+            assert cmd[:4] == [system.IP_FILE, "netns", "exec", namespace]
+            cmd = cmd[4:]
         if cmd[1:] == ["-o", "link", "show"]:
             return "\n".join(links.values())
-        if cmd[1:4] == ["-o", "link", "show"]:
-            return links[cmd[4]]
         if cmd[1:] == ["dev"]:
             return f"phy#0\n\tInterface wlanpi0\n\t\ttype monitor\n\tInterface wlan0\n\t\ttype {wlan0_type}\n"
         if cmd[1] == "dev" and cmd[3:] == ["info"]:
@@ -187,10 +190,10 @@ def _watch(mocker, events, driver="iwlwifi", mon_up=True, wlan0_type="managed"):
     manager.iface_name = "wlanpi"
     manager.exclusions = []
     mocker.patch.object(manager, "_run", side_effect=fake_run)
-    popen = mocker.patch.object(system.subprocess, "Popen")
-    popen.return_value.stdout = iter(events)
-    manager._watch_iwlwifi_links()
-    return [c[3:5] for c in calls if c[1:3] == ["link", "set"]]
+    proc = mocker.Mock(stdout=iter(events))
+    manager._reopen_on_link_events(proc, namespace)
+    link_sets = [c[-5:] for c in calls if c[-5:-2] == [system.IP_FILE, "link", "set"]]
+    return [c[3:5] for c in link_sets]
 
 
 WLAN0_UP = "3: wlan0: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500\n"
@@ -236,3 +239,63 @@ def test_up_while_monitor_was_down_is_left_alone(mocker):
 
 def test_access_point_is_left_alone(mocker):
     assert _watch(mocker, [WLAN0_UP], wlan0_type="AP") == []
+
+
+def test_iwlwifi_up_in_a_namespace_is_reopened_in_that_namespace(mocker):
+    sets = _watch(mocker, [WLAN0_UP], namespace="ns1")
+
+    assert sets == [
+        ["wlanpi0", "down"],
+        ["wlan0", "down"],
+        ["wlan0", "up"],
+        ["wlanpi0", "up"],
+    ]
+
+
+def _follow(mocker, listing, events):
+    procs = {}
+
+    def fake_popen(cmd, **kwargs):
+        proc = mocker.Mock()
+        proc.stdout = iter(events) if "netns" in cmd and "monitor" in cmd else iter([])
+        procs[tuple(cmd)] = proc
+        return proc
+
+    manager = object.__new__(system.SystemManager)
+    mocker.patch.object(manager, "_run", return_value=listing)
+    mocker.patch.object(system.subprocess, "Popen", side_effect=fake_popen)
+    mocker.patch.object(system, "Thread")
+    manager._follow_namespaces()
+    return procs
+
+
+def _link_monitor(namespace):
+    return (
+        system.IP_FILE,
+        "netns",
+        "exec",
+        namespace,
+        system.IP_FILE,
+        "-o",
+        "monitor",
+        "link",
+    )
+
+
+def test_namespaces_present_at_start_get_a_link_watcher(mocker):
+    procs = _follow(mocker, "ns1 (id: 0)\nns2", [])
+
+    assert _link_monitor("ns1") in procs
+    assert _link_monitor("ns2") in procs
+
+
+def test_namespace_added_later_gets_a_link_watcher(mocker):
+    procs = _follow(mocker, "", ["add ns3\n"])
+
+    assert _link_monitor("ns3") in procs
+
+
+def test_deleted_namespace_releases_its_link_watcher(mocker):
+    procs = _follow(mocker, "", ["add ns3\n", "delete ns3\n"])
+
+    procs[_link_monitor("ns3")].terminate.assert_called_once()
