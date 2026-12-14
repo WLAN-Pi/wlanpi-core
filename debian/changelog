@@ -1,3 +1,65 @@
+wlanpi-core (2.5.0) unstable; urgency=medium
+
+  * **Behavior change:** Refuse radio transmit operations (HTTP 403) on
+    the WLAN Pi Go and unrecognized models. Previously any model could
+    activate transmitting network configurations, start or restart
+    hostapd, wpa_supplicant, bt-agent, or bt-network, or power on and
+    pair Bluetooth; now only M4, M4+, R4, R5, and Pro are allowed, and
+    wpa_supplicant@wlan0.service skips startup via ExecCondition on Go
+    or unknown models. Receive-only configs, scans, Profiler, and
+    regulatory domain changes remain allowed (#442).
+  * **Behavior change:** Omit input and ctx from HTTP 422 validation
+    error responses (returning type, loc, and msg only) and omit actual
+    lengths from length errors; return 422 without logging the body on
+    undecodable requests, and return 422 instead of 500 from PATCH
+    /network/config/{id} when a stored configuration fails to load.
+    Previously 422 responses included input and ctx (#494).
+  * **Behavior change:** Return HTTP 409 from DELETE
+    /api/v1/network/config/{id}?force=true when WLAN_MANAGEMENT=manual
+    instead of deactivating the active profile and moving radios.
+    Deleting an inactive profile without force is unchanged (#476).
+  * **Behavior change:** Validate ACCESS_TOKEN_EXPIRE_DAYS as a whole
+    number from 1 to 365 days; invalid or out-of-range values log a
+    warning and fall back to 7 days instead of breaking startup or
+    issuing unusable tokens (#489).
+  * **Behavior change:** Write a MAC-based DUID-LL (00:03:00:01:<mac>)
+    for dhcpcd before starting DHCP so leases stay stable across
+    activations and reboots instead of churning on each activation. Each
+    interface receives one new lease after upgrade when the client ID
+    changes from DUID-LLT to DUID-LL (#458).
+  * Avoid Intel BE200 (iwlwifi) firmware asserts on first scan after
+    interface up by pausing same-radio monitor interfaces when bringing
+    managed iwlwifi interfaces up in root and named namespaces (#524).
+  * Wait for systemd restart jobs to finish (up to the 10 s D-Bus
+    timeout) before reporting unit state from POST
+    /api/v1/system/service/restart (#453).
+  * Validate PSKs in networkcfg against the API NetSecurity schema at
+    the prompt (#497).
+  * Remove source-less Python package directories during Debian upgrades
+    before starting Core (#525) and ship /etc/logrotate.d/wlanpi-core to
+    rotate /var/log/wlanpi_core/*.log (#459).
+  * Harden auth and logging: use a 32-character hex JWT jti (#452), omit
+    stored token rows from debug.log (#493), and shrink debug.log
+    records (#492).
+  * Fix network, DHCP, profiler, scan, inventory, Bluetooth, system, and
+    DB handling: lock profile edits (#473), preserve quotes and # in
+    wpa_supplicant PSKs (#466), report MLO interface channels (#463),
+    clean up new namespaces on netdev delete failure (#462), stop dhcpcd
+    when a monitor stops mid-DHCP (#475), skip dhcpcd restart when the
+    prior instance fails to stop (#477), stop orphaned profilers (#464),
+    ignore non-finite iw scan values (#455), skip timed-out inventory
+    commands (#461), read device stats without a shell (#456), drop bt-
+    adapter access flags (#454), and create tables in the Alembic
+    baseline migration (#474).
+  * Update dependencies: fastapi 0.165.2 (#446, #482, #509, #521),
+    uvicorn 0.55.0 (#511), gunicorn 27.0.1 (#500), anyio 4.14.2 and Mako
+    1.4.3 (#465), authlib 1.9.4 (#460), certifi 2026.10.23 (#457),
+    opentelemetry-api 1.45.2 (#491), and drop the unused httpx
+    dependency (#498). Document null cases for wlan-link MLO fields
+    (#488).
+
+ -- Josh Schmelzle <josh@joshschmelzle.com>  Mon, 14 Dec 2026 09:51:42 -0500
+
 wlanpi-core (2.4.13) unstable; urgency=medium
 
   * Update dependencies: fastapi 0.157.0 with starlette 1.9.0 (#170,
