@@ -599,3 +599,29 @@ async def test_subscriber_cannot_start_another_capture(mocker):
     assert any("SUBSCRIBER_READ_ONLY" in payload for payload in sent)
     await mgr.disconnect(listener)
     await mgr._end_session(mgr.clients[owner], "CAPTURE_ENDED", "Capture ended.")
+
+
+def test_open_socket_closes_once_its_token_stops_verifying():
+    with TestClient(app) as client:
+        app.state.token_manager = _stub_token_manager(did="student-1")
+        with client.websocket_connect(WS_PATH) as websocket:
+            websocket.send_json({"command": "auth", "token": "e.y.J"})
+            assert websocket.receive_json()["code"] == "AUTH_OK"
+            app.state.token_manager.verify_token.return_value.is_valid = False
+
+            websocket.send_json({"command": "list_sessions"})
+            assert websocket.receive_json()["code"] == "AUTH_FAILED"
+            _assert_closed(websocket)
+
+
+def test_quiet_socket_closes_once_its_token_stops_verifying(monkeypatch):
+    monkeypatch.setattr(streaming_api, "REVERIFY_SECONDS", 0.2)
+    with TestClient(app) as client:
+        app.state.token_manager = _stub_token_manager(did="student-1")
+        with client.websocket_connect(WS_PATH) as websocket:
+            websocket.send_json({"command": "auth", "token": "e.y.J"})
+            assert websocket.receive_json()["code"] == "AUTH_OK"
+            app.state.token_manager.verify_token.return_value.is_valid = False
+
+            assert websocket.receive_json()["code"] == "AUTH_FAILED"
+            _assert_closed(websocket)

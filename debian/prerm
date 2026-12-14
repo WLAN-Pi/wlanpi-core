@@ -1,6 +1,22 @@
 #!/bin/sh
 set -e
 
+# BEGIN downgrade_token_database
+# A package older than this one cannot read the token database after this
+# one migrated it: every token request then answers 500. When the incoming
+# version is older, take the schema back to the baseline first. Stored tokens
+# stop working and clients sign in again.
+downgrade_token_database() {
+    new_version="$1"
+    python="${2:-/opt/wlanpi-core/bin/python}"
+    installed=$(dpkg-query -W -f='${Version}' wlanpi-core 2>/dev/null) || return 0
+    dpkg --compare-versions "$new_version" lt "$installed" || return 0
+    echo "Downgrading wlanpi-core $installed -> $new_version: reverting the token database schema"
+    "$python" -m wlanpi_core.core.migrations ||
+        echo "warning: could not revert the token database schema; wlanpi-core $new_version may fail to authenticate" >&2
+}
+# END downgrade_token_database
+
 case "$1" in
     remove|upgrade|deconfigure)
         if [ -d /run/systemd/system ]; then
@@ -11,6 +27,9 @@ case "$1" in
         fi
         if mountpoint -q /var/log/wlanpi_core/debug; then
             umount -l -f /var/log/wlanpi_core/debug || true
+        fi
+        if [ "$1" = "upgrade" ] && [ -n "${2:-}" ]; then
+            downgrade_token_database "$2"
         fi
     ;;
     failed-upgrade)

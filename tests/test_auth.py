@@ -329,6 +329,7 @@ async def test_whitespace_authorization_does_not_break_hmac(monkeypatch):
 )
 async def test_bearer_error_mapping(error, exception):
     request = SimpleNamespace(
+        state=SimpleNamespace(),
         app=SimpleNamespace(
             state=SimpleNamespace(
                 token_manager=SimpleNamespace(
@@ -337,7 +338,7 @@ async def test_bearer_error_mapping(error, exception):
                     )
                 )
             )
-        )
+        ),
     )
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="token")
 

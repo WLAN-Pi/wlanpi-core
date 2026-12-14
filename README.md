@@ -12,6 +12,7 @@ See [WORKFLOW.md](WORKFLOW.md) to get started.
 
 - [ARCHITECTURE.md](ARCHITECTURE.md)
 - [PACKAGING.md](PACKAGING.md)
+- OAuth for MCP clients: [connect a client](docs/oauth/connect-mcp-client.md), [reference](docs/oauth/reference.md), [design deviations](docs/oauth/deviations.md)
 
 ## Authors
 

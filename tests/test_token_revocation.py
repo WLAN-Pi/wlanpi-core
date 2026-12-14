@@ -14,7 +14,7 @@ import pytest_asyncio
 import wlanpi_core.core.database as database_module
 import wlanpi_core.core.token as token_module
 from wlanpi_core.core.database import DatabaseManager
-from wlanpi_core.core.repositories import TokenRepository
+from wlanpi_core.core.repositories import TokenRepository, hash_token
 from wlanpi_core.core.token import AUTH_CLOCK_NOT_SET, TokenManager
 
 BOOT_ID = "boot-a"
@@ -52,7 +52,7 @@ async def _rewrite_token(manager, token, *, updates=None, remove=()):
         replacement = token_module.jwt.encode(
             {"alg": "HS256", "kid": str(key.id)}, payload, key.key
         ).decode()
-        token_model.token = replacement
+        token_model.token_hash = hash_token(replacement)
         await session.commit()
     return replacement
 
@@ -60,7 +60,7 @@ async def _rewrite_token(manager, token, *, updates=None, remove=()):
 async def _replace_stored_token(manager, token, replacement):
     async with manager.app_state.db_manager.session() as session:
         token_model = await TokenRepository(session).get_token_by_value(token)
-        token_model.token = replacement
+        token_model.token_hash = hash_token(replacement)
         await session.commit()
 
 

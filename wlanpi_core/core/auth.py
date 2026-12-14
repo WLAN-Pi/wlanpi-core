@@ -59,17 +59,37 @@ async def verify_local_auth(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = DEFAULT_SECURITY,
 ) -> Caller:
-    """Bearer or HMAC, localhost only; a bearer must belong to PAM_CLIENT_DEVICE_ID."""
+    """Bearer or HMAC, localhost only; a bearer must belong to PAM_CLIENT_DEVICE_ID.
+
+    OAuth tokens (carrying cid) are refused whatever their device id.
+    """
     if not is_localhost_request(request):
         raise HTTPException(
             status_code=403,
             detail="Access forbidden: endpoint available only on localhost",
         )
     result = await verify_auth_wrapper(request, credentials)
-    if credentials and getattr(result, "device_id", None) != PAM_CLIENT_DEVICE_ID:
+    if credentials and (
+        getattr(result, "client_id", None)
+        or getattr(result, "device_id", None) != PAM_CLIENT_DEVICE_ID
+    ):
         raise HTTPException(
             status_code=403, detail="Access forbidden: token not permitted"
         )
+    return result
+
+
+async def validate_bearer(request: Request, token: str) -> TokenValidationResult:
+    """Verify a bearer token once per request.
+
+    The rate limit and the route's auth both need the result; the second
+    caller reuses it instead of querying the token database again.
+    """
+    cached = getattr(request.state, "bearer_validation", None)
+    if isinstance(cached, tuple) and cached[0] == token:
+        return cached[1]
+    result = await request.app.state.token_manager.verify_token(token)
+    request.state.bearer_validation = (token, result)
     return result
 
 
@@ -82,7 +102,7 @@ async def verify_jwt_token(
         log.error("Authentication failed: No bearer token provided")
         raise HTTPException(status_code=401, detail="Unauthorized")
     token = credentials.credentials
-    validation_result = await request.app.state.token_manager.verify_token(token)
+    validation_result = await validate_bearer(request, token)
     if not validation_result.is_valid:
         log.error(f"Token validation failed: {validation_result.error}")
         if validation_result.error == AUTH_CLOCK_NOT_SET:

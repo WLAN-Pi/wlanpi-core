@@ -37,6 +37,21 @@ class TokenRevokeResponse(BaseModel):
     )
 
 
+class WhoamiResponse(BaseModel):
+    """Identity and limits of the presented bearer token."""
+
+    did: str = Field(description="Device id the token was issued to")
+    usr: str | None = Field(
+        default=None, description="Local account an OAuth token acts for"
+    )
+    cid: str | None = Field(default=None, description="OAuth client id")
+    aud: list[str] | None = Field(
+        default=None, description="Audiences; null for legacy tokens"
+    )
+    scope: str | None = Field(default=None, description="OAuth scope")
+    exp: int = Field(description="Expiry, seconds since the Unix epoch")
+
+
 # No control characters: PAM truncates at NUL and would check another account.
 PAM_USERNAME_PATTERN = r"^[^\x00-\x1f\x7f]+$"
 
