@@ -1,5 +1,7 @@
 # Guidance for coding agents
 
+Follow the org-wide agent guidance in [WLAN-Pi/developers](https://github.com/WLAN-Pi/developers/blob/main/agents/AGENTS.md).
+
 Read this file before editing. Follow the pointers at the bottom before changing those areas.
 
 ## Local gates
