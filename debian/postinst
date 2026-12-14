@@ -112,6 +112,25 @@ if [ -d "$NETCFG_DIR" ]; then
 fi
 find /etc/wpa_supplicant -maxdepth 1 -type f -name 'wlan[0-9]*.conf' -exec chmod 0600 {} + 2>/dev/null || true
 
+# An upgrade that drops a dependency leaves its runtime-written bytecode behind.
+# dpkg owns only the source files, so the directory survives with no source, and
+# Python imports it as a namespace package with no attributes. anyio reads that
+# as sniffio being installed and fails on every request (#504). This cannot run
+# in preinst: the old source files are still on disk until unpack removes them.
+for site_packages in /opt/wlanpi-core/lib/python*/site-packages; do
+    [ -d "$site_packages" ] || continue
+    for module_dir in "$site_packages"/*/; do
+        [ -d "$module_dir" ] || continue
+        case "$(basename "$module_dir")" in
+            *.dist-info | *.egg-info | __pycache__) continue ;;
+        esac
+        if [ -z "$(find "$module_dir" \( -name '*.py' -o -name '*.so' \) -print -quit 2>/dev/null || true)" ]; then
+            echo "Removing source-less package directory left by the previous version: $(basename "$module_dir")"
+            rm -rf "$module_dir"
+        fi
+    done
+done
+
 if ! ischroot; then
     echo "Restarting wlanpi-core ..."
     systemctl daemon-reload || true
