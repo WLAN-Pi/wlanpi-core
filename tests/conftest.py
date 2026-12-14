@@ -449,6 +449,8 @@ class InventoryRecorder:
                 if meta.bound
             )
             return self._ok("sk RefCnt Type Proto Iface R Rmem User Inode\n" + rows)
+        if parts[:2] == ["readlink", "-f"] and parts[2].endswith("/device/driver"):
+            return self._ok("/sys/bus/usb/drivers/mt7921u\n")
         if parts[:1] and parts[0] in _NOOP_COMMANDS:
             return self._ok()
         return self._unrecognised(netns, parts)
