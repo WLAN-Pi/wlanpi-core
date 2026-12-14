@@ -112,6 +112,30 @@ if [ -d "$NETCFG_DIR" ]; then
 fi
 find /etc/wpa_supplicant -maxdepth 1 -type f -name 'wlan[0-9]*.conf' -exec chmod 0600 {} + 2>/dev/null || true
 
+# dpkg removes a dropped dependency's source files but leaves the bytecode
+# Python wrote at run time. The leftover directory imports as an empty namespace
+# package, so a leftover sniffio makes anyio fail every request. Remove package
+# directories that hold no .py, .pyi or .so file.
+for site_packages in /opt/wlanpi-core/lib/python*/site-packages; do
+    [ -d "$site_packages" ] || continue
+    for module_dir in "$site_packages"/*/; do
+        [ -d "$module_dir" ] || continue
+        if [ -L "${module_dir%/}" ]; then
+            continue
+        fi
+        case "$(basename "$module_dir")" in
+            .*) continue ;;
+            *.dist-info | *.egg-info | __pycache__) continue ;;
+        esac
+        if source=$(find "$module_dir" \( -name '*.py' -o -name '*.pyi' -o -name '*.so*' \) -print -quit 2>/dev/null); then
+            if [ -z "$source" ]; then
+                echo "Removing source-less package directory left by the previous version: $(basename "$module_dir")"
+                rm -rf -- "${module_dir%/}" || echo "Warning: could not remove ${module_dir%/}" >&2
+            fi
+        fi
+    done
+done
+
 if ! ischroot; then
     echo "Restarting wlanpi-core ..."
     systemctl daemon-reload || true
