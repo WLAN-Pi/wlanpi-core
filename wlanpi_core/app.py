@@ -635,6 +635,13 @@ def create_app(debug: bool = False) -> FastAPI:
         if hasattr(app.state, "health_manager"):
             await app.state.health_manager.stop_health_checks()
 
+        system_manager = getattr(app.state, "system_manager", None)
+        if system_manager is not None:
+            try:
+                system_manager.stop()
+            except Exception as e:
+                log.error(f"Error stopping system manager: {e}")
+
         from wlanpi_core.api.api_v1.endpoints.streaming_api import (
             manager as capture_manager,
         )

@@ -1,16 +1,27 @@
 """System-level helpers for interface monitoring."""
 
+import os
 import re
 import subprocess
 import time
-from threading import Thread
+from threading import Event, Lock, Thread
 from typing import Any
 
-from wlanpi_core.constants import ETHTOOL_FILE, IP_FILE, IW_FILE, STDBUF_FILE
+from wlanpi_core.adapters import discovery
+from wlanpi_core.constants import (
+    ETHTOOL_FILE,
+    IP_FILE,
+    IW_FILE,
+    NETNS_RUN_DIR,
+    STDBUF_FILE,
+)
 from wlanpi_core.core.logging import get_logger
+from wlanpi_core.utils.general import terminate_process
 
 log = get_logger(__name__)
 _SYSTEM_COMMAND_TIMEOUT_SEC = 10
+_NETNS_MOUNT_POLL_SEC = 0.005
+_NETNS_MOUNT_TIMEOUT_SEC = 1.0
 
 
 class SystemManager:
@@ -21,8 +32,24 @@ class SystemManager:
     ) -> None:
         self.iface_name = iface_name
         self.exclusions = exclusions if exclusions is not None else []
+        self._watcher_lock = Lock()
+        self._watchers: dict[str | None, subprocess.Popen[str]] = {}
+        self._netns_watcher: subprocess.Popen[str] | None = None
+        self._stopped = Event()
         self.sync_monitor_interfaces()
         Thread(target=self._watch_iwlwifi_links, daemon=True).start()
+
+    def stop(self) -> None:
+        """Stop and reap all link and namespace watcher subprocesses."""
+        with self._watcher_lock:
+            self._stopped.set()
+            procs = list(self._watchers.values())
+            self._watchers.clear()
+            if self._netns_watcher is not None:
+                procs.append(self._netns_watcher)
+                self._netns_watcher = None
+        for proc in procs:
+            terminate_process(proc)
 
     def _run(
         self,
@@ -146,21 +173,35 @@ class SystemManager:
     def _up_core_monitors_beside(
         self, iface: str, up: dict[str, bool], namespace: str | None
     ) -> list[str]:
-        types = self._get_interfaces_by_type(namespace)
-        if (
-            types.get(iface) != "managed"
-            or self._get_driver(iface, namespace) != "iwlwifi"
-        ):
+        output = self._run(_in_netns(namespace, [IW_FILE, "dev"]), capture_output=True)
+        if not output:
             return []
-        index = self._get_wiphy_index(iface, namespace)
-        return [
-            name
-            for name, typ in types.items()
-            if typ == "monitor"
-            and self._is_core_monitor(name)
-            and self._get_wiphy_index(name, namespace) == index
-            and up.get(name, False)
+        interfaces = [
+            entry
+            for entry in discovery._parse_iw_dev(output, namespace)
+            if entry.name not in self.exclusions
         ]
+        target = next(
+            (
+                entry
+                for entry in interfaces
+                if entry.name == iface and entry.type == "managed"
+            ),
+            None,
+        )
+        if target is None:
+            return []
+        monitors = [
+            entry.name
+            for entry in interfaces
+            if entry.type == "monitor"
+            and entry.phy_index == target.phy_index
+            and self._is_core_monitor(entry.name)
+            and up.get(entry.name, False)
+        ]
+        if not monitors or self._get_driver(iface, namespace) != "iwlwifi":
+            return []
+        return monitors
 
     def _reopen_with_monitors_down(
         self, iface: str, monitors: list[str], namespace: str | None
@@ -178,11 +219,7 @@ class SystemManager:
 
     def _watch_iwlwifi_links(self) -> None:
         """BE200 firmware asserts on a scan of a wlanN opened while its monitor is up."""
-        root = self._open_link_monitor(None)
-        if root is not None:
-            Thread(
-                target=self._reopen_on_link_events, args=(root, None), daemon=True
-            ).start()
+        self._start_link_watcher(None, snapshot=True)
         self._follow_namespaces()
 
     def _open_link_monitor(self, namespace: str | None) -> subprocess.Popen[str] | None:
@@ -190,80 +227,176 @@ class SystemManager:
             return subprocess.Popen(
                 _in_netns(namespace, [IP_FILE, "-o", "monitor", "link"]),
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 text=True,
+                start_new_session=True,
             )
         except OSError as e:
             log.warning(f"Not watching links in {namespace or 'root'}: {e}")
             return None
 
+    def _start_link_watcher(self, namespace: str | None, *, snapshot: bool) -> None:
+        with self._watcher_lock:
+            if self._stopped.is_set() or namespace in self._watchers:
+                return
+        proc = self._open_link_monitor(namespace)
+        if proc is None:
+            return
+        with self._watcher_lock:
+            if self._stopped.is_set() or namespace in self._watchers:
+                should_stop = True
+            else:
+                self._watchers[namespace] = proc
+                should_stop = False
+        if should_stop:
+            terminate_process(proc)
+            return
+        Thread(
+            target=self._reopen_on_link_events,
+            args=(proc, namespace),
+            kwargs={"snapshot": snapshot},
+            daemon=True,
+        ).start()
+
+    def _wait_for_netns_mount(self, namespace: str) -> bool:
+        # ip netns monitor prints add on file creation, before ip netns add bind-mounts the namespace.
+        path = os.path.join(NETNS_RUN_DIR, namespace)
+        deadline = time.monotonic() + _NETNS_MOUNT_TIMEOUT_SEC
+        while not self._stopped.is_set():
+            if os.path.ismount(path):
+                return True
+            if not os.path.exists(path) or time.monotonic() >= deadline:
+                return False
+            self._stopped.wait(_NETNS_MOUNT_POLL_SEC)
+        return False
+
+    def _watch_added_namespace(self, namespace: str) -> None:
+        with self._watcher_lock:
+            if self._stopped.is_set() or namespace in self._watchers:
+                return
+        if not self._wait_for_netns_mount(namespace):
+            if not self._stopped.is_set() and os.path.exists(
+                os.path.join(NETNS_RUN_DIR, namespace)
+            ):
+                log.warning(
+                    f"Namespace {namespace} was not mounted in time; not watching links"
+                )
+            return
+        self._start_link_watcher(namespace, snapshot=False)
+
+    def _reap_unexpected_exit(self, proc: subprocess.Popen[str], label: str) -> None:
+        err = proc.stderr.read().strip() if proc.stderr is not None else ""
+        rc = proc.wait()
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+        if rc != 0:
+            detail = f": {err}" if err else ""
+            log.warning(f"{label} exited with {rc}{detail}")
+
     def _follow_namespaces(self) -> None:
+        if self._stopped.is_set():
+            return
         try:
             # ip netns monitor does not flush stdout, so a pipe gets no event lines without stdbuf.
-            events = subprocess.Popen(
+            events: subprocess.Popen[str] | None = subprocess.Popen(
                 [STDBUF_FILE, "-oL", IP_FILE, "netns", "monitor"],
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 text=True,
+                start_new_session=True,
             )
         except OSError as e:
             log.warning(f"Not watching links in new namespaces: {e}")
             events = None
-        watchers: dict[str, subprocess.Popen[str]] = {}
+        if events is not None:
+            with self._watcher_lock:
+                if self._stopped.is_set():
+                    stop_events = True
+                else:
+                    self._netns_watcher = events
+                    stop_events = False
+            if stop_events:
+                terminate_process(events)
+                return
         listing = self._run([IP_FILE, "netns", "list"], capture_output=True)
         for line in (listing or "").splitlines():
             if line.strip():
-                self._watch_namespace(line.split()[0], watchers)
+                self._start_link_watcher(line.split()[0], snapshot=True)
         if events is None or events.stdout is None:
             return
-        for line in events.stdout:
-            action, _, namespace = line.strip().partition(" ")
-            if action == "add":
-                self._watch_namespace(namespace, watchers)
-            elif action == "delete" and namespace in watchers:
-                # The link monitor holds the namespace open, which would keep its phy from returning to root.
-                watchers.pop(namespace).terminate()
-
-    def _watch_namespace(
-        self, namespace: str, watchers: dict[str, subprocess.Popen[str]]
-    ) -> None:
-        if namespace in watchers:
+        try:
+            for line in events.stdout:
+                if self._stopped.is_set():
+                    break
+                action, _, namespace = line.strip().partition(" ")
+                if action == "add" and namespace:
+                    self._watch_added_namespace(namespace)
+                elif action == "delete" and namespace:
+                    with self._watcher_lock:
+                        watcher = self._watchers.pop(namespace, None)
+                    if watcher is not None:
+                        # The link monitor holds the namespace open, which would keep its phy from returning to root.
+                        terminate_process(watcher)
+        except ValueError:
             return
-        proc = self._open_link_monitor(namespace)
-        if proc is None:
-            return
-        watchers[namespace] = proc
-        Thread(
-            target=self._reopen_on_link_events, args=(proc, namespace), daemon=True
-        ).start()
+        with self._watcher_lock:
+            expected = self._stopped.is_set() or self._netns_watcher is not events
+            if self._netns_watcher is events:
+                self._netns_watcher = None
+        if not expected:
+            self._reap_unexpected_exit(events, "Namespace monitor")
 
     def _reopen_on_link_events(
-        self, proc: subprocess.Popen[str], namespace: str | None
+        self,
+        proc: subprocess.Popen[str],
+        namespace: str | None,
+        *,
+        snapshot: bool = True,
     ) -> None:
-        listing = self._run(
-            _in_netns(namespace, [IP_FILE, "-o", "link", "show"]), capture_output=True
-        )
         up: dict[str, bool] = {}
-        for line in (listing or "").splitlines():
-            name, flags = _link_name_flags(line)
-            if name:
-                up[name] = "UP" in flags
+        if snapshot:
+            listing = self._run(
+                _in_netns(namespace, [IP_FILE, "-o", "link", "show"]),
+                capture_output=True,
+            )
+            for line in (listing or "").splitlines():
+                name, flags = _link_name_flags(line)
+                if name:
+                    up[name] = "UP" in flags
         quiet_until: dict[str, float] = {}
-        if proc.stdout is None:
-            return
-        for line in proc.stdout:
-            name, flags = _link_name_flags(line)
-            if not name:
-                continue
-            now_up = "UP" in flags
-            came_up = now_up and not up.get(name, False)
-            up[name] = now_up
-            if not came_up or time.monotonic() < quiet_until.get(name, 0.0):
-                continue
-            monitors = self._up_core_monitors_beside(name, up, namespace)
-            if monitors:
-                self._reopen_with_monitors_down(name, monitors, namespace)
-                quiet_until[name] = time.monotonic() + 2
+        if proc.stdout is not None:
+            try:
+                for line in proc.stdout:
+                    if self._stopped.is_set():
+                        break
+                    name, flags = _link_name_flags(line)
+                    if not name:
+                        continue
+                    now_up = "UP" in flags
+                    came_up = now_up and not up.get(name, False)
+                    up[name] = now_up
+                    if (
+                        not came_up
+                        or self._is_core_monitor(name)
+                        or time.monotonic() < quiet_until.get(name, 0.0)
+                    ):
+                        continue
+                    monitors = self._up_core_monitors_beside(name, up, namespace)
+                    if monitors:
+                        self._reopen_with_monitors_down(name, monitors, namespace)
+                        quiet_until[name] = time.monotonic() + 2
+            except ValueError:
+                return
+        with self._watcher_lock:
+            expected = (
+                self._stopped.is_set() or self._watchers.get(namespace) is not proc
+            )
+            if self._watchers.get(namespace) is proc:
+                self._watchers.pop(namespace, None)
+        if not expected:
+            self._reap_unexpected_exit(proc, f"Link monitor in {namespace or 'root'}")
 
     def _is_core_monitor(self, name: str) -> bool:
         # Only <iface_name><digits>: another tool may name a monitor wlanpi-prof (#372).

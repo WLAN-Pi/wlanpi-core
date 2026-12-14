@@ -1,5 +1,9 @@
+import io
+from threading import Event, Lock
+
 import pytest
 
+from wlanpi_core import app as app_module
 from wlanpi_core.core import system
 
 # Trimmed `iw phy <phy> info` output from a WLAN Pi R4 (#348).
@@ -161,8 +165,27 @@ def test_supports_monitor_reads_iw_phy_interface_modes(mocker, output, expected)
     assert manager._supports_monitor("2") is expected
 
 
-def _watch(
-    mocker, events, driver="iwlwifi", mon_up=True, wlan0_type="managed", namespace=None
+def _make_manager():
+    manager = object.__new__(system.SystemManager)
+    manager.iface_name = "wlanpi"
+    manager.exclusions = []
+    manager._watcher_lock = Lock()
+    manager._watchers = {}
+    manager._netns_watcher = None
+    manager._stopped = Event()
+    return manager
+
+
+def _watch_with_calls(
+    mocker,
+    events,
+    driver="iwlwifi",
+    mon_up=True,
+    wlan0_type="managed",
+    namespace=None,
+    *,
+    snapshot=True,
+    iw_dev_output=None,
 ):
     links = {
         "wlan0": "3: wlan0: <BROADCAST,MULTICAST> mtu 1500",
@@ -179,21 +202,35 @@ def _watch(
         if cmd[1:] == ["-o", "link", "show"]:
             return "\n".join(links.values())
         if cmd[1:] == ["dev"]:
+            if iw_dev_output is not None:
+                return iw_dev_output
             return f"phy#0\n\tInterface wlanpi0\n\t\ttype monitor\n\tInterface wlan0\n\t\ttype {wlan0_type}\n"
         if cmd[1] == "dev" and cmd[3:] == ["info"]:
-            return f"Interface {cmd[2]}\n\twiphy 0\n"
+            raise AssertionError(f"unexpected per-interface iw info call: {cmd}")
         if cmd[1:2] == ["-i"]:
             return f"driver: {driver}\n"
         return True
 
-    manager = object.__new__(system.SystemManager)
-    manager.iface_name = "wlanpi"
-    manager.exclusions = []
+    manager = _make_manager()
     mocker.patch.object(manager, "_run", side_effect=fake_run)
     proc = mocker.Mock(stdout=iter(events))
-    manager._reopen_on_link_events(proc, namespace)
+    manager._reopen_on_link_events(proc, namespace, snapshot=snapshot)
     link_sets = [c[-5:] for c in calls if c[-5:-2] == [system.IP_FILE, "link", "set"]]
-    return [c[3:5] for c in link_sets]
+    return [c[3:5] for c in link_sets], calls
+
+
+def _watch(
+    mocker, events, driver="iwlwifi", mon_up=True, wlan0_type="managed", namespace=None
+):
+    sets, _ = _watch_with_calls(
+        mocker,
+        events,
+        driver=driver,
+        mon_up=mon_up,
+        wlan0_type=wlan0_type,
+        namespace=namespace,
+    )
+    return sets
 
 
 WLAN0_UP = "3: wlan0: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500\n"
@@ -230,7 +267,10 @@ WLANPI0_UP = "5: wlanpi0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n"
 
 
 def test_core_monitor_coming_up_is_left_alone(mocker):
-    assert _watch(mocker, [WLANPI0_DOWN, WLANPI0_UP]) == []
+    sets, calls = _watch_with_calls(mocker, [WLANPI0_DOWN, WLANPI0_UP])
+
+    assert sets == []
+    assert [c for c in calls if system.IW_FILE in c or system.ETHTOOL_FILE in c] == []
 
 
 def test_up_while_monitor_was_down_is_left_alone(mocker):
@@ -252,21 +292,91 @@ def test_iwlwifi_up_in_a_namespace_is_reopened_in_that_namespace(mocker):
     ]
 
 
-def _follow(mocker, listing, events):
+def test_reopen_parses_phy_from_single_iw_dev_and_matches_same_phy_only(mocker):
+    iw_dev = (
+        "phy#0\n\tInterface wlanpi0\n\t\ttype monitor\n\tInterface wlan0\n\t\ttype managed\n"
+        "phy#1\n\tInterface wlanpi1\n\t\ttype monitor\n\tInterface wlan1\n\t\ttype managed\n"
+    )
+    wlanpi1_up = "6: wlanpi1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n"
+    sets, calls = _watch_with_calls(
+        mocker, [wlanpi1_up, WLAN0_UP], iw_dev_output=iw_dev
+    )
+
+    assert sets == [
+        ["wlanpi0", "down"],
+        ["wlan0", "down"],
+        ["wlan0", "up"],
+        ["wlanpi0", "up"],
+    ]
+    assert [c for c in calls if c == [system.IW_FILE, "dev"]] == [
+        [system.IW_FILE, "dev"]
+    ]
+
+
+def test_added_namespace_skips_initial_link_snapshot(mocker):
+    sets, calls = _watch_with_calls(
+        mocker, [WLANPI0_UP, WLAN0_UP], namespace="ns1", snapshot=False
+    )
+
+    assert not any(c[-3:] == ["-o", "link", "show"] for c in calls)
+    assert sets == [
+        ["wlanpi0", "down"],
+        ["wlan0", "down"],
+        ["wlan0", "up"],
+        ["wlanpi0", "up"],
+    ]
+
+
+def test_unexpected_nonzero_watcher_exit_logs_stderr_and_reaps(mocker):
+    manager = _make_manager()
+    proc = mocker.Mock()
+    proc.stdout = io.StringIO("")
+    proc.stderr = io.StringIO(
+        "setting the network namespace failed: Invalid argument\n"
+    )
+    proc.wait.return_value = 255
+    manager._watchers["ns1"] = proc
+    warn = mocker.patch.object(system.log, "warning")
+
+    manager._reopen_on_link_events(proc, "ns1", snapshot=False)
+
+    proc.wait.assert_called_once()
+    assert "ns1" not in manager._watchers
+    warn.assert_called_once()
+    assert "255" in warn.call_args.args[0]
+    assert "Invalid argument" in warn.call_args.args[0]
+
+
+def _follow(mocker, listing, events, *, ismount=True, exists=True):
     procs = {}
 
     def fake_popen(cmd, **kwargs):
         proc = mocker.Mock()
-        proc.stdout = iter(events) if "netns" in cmd and "monitor" in cmd else iter([])
+        proc.stdout = (
+            io.StringIO("".join(events))
+            if "netns" in cmd and "monitor" in cmd
+            else io.StringIO("")
+        )
+        proc.stderr = io.StringIO("")
+        proc.wait.return_value = 0
         procs[tuple(cmd)] = proc
         return proc
 
-    manager = object.__new__(system.SystemManager)
+    manager = _make_manager()
     mocker.patch.object(manager, "_run", return_value=listing)
     mocker.patch.object(system.subprocess, "Popen", side_effect=fake_popen)
-    mocker.patch.object(system, "Thread")
+    thread_mock = mocker.patch.object(system, "Thread")
+    terminate_mock = mocker.patch.object(system, "terminate_process")
+    if callable(ismount):
+        mocker.patch.object(system.os.path, "ismount", side_effect=ismount)
+    else:
+        mocker.patch.object(system.os.path, "ismount", return_value=ismount)
+    if callable(exists):
+        mocker.patch.object(system.os.path, "exists", side_effect=exists)
+    else:
+        mocker.patch.object(system.os.path, "exists", return_value=exists)
     manager._follow_namespaces()
-    return procs
+    return manager, procs, thread_mock, terminate_mock
 
 
 def _link_monitor(namespace):
@@ -283,19 +393,101 @@ def _link_monitor(namespace):
 
 
 def test_namespaces_present_at_start_get_a_link_watcher(mocker):
-    procs = _follow(mocker, "ns1 (id: 0)\nns2", [])
+    _, procs, thread_mock, _ = _follow(mocker, "ns1 (id: 0)\nns2", [])
 
     assert _link_monitor("ns1") in procs
     assert _link_monitor("ns2") in procs
+    for call in thread_mock.call_args_list:
+        assert call.kwargs["kwargs"] == {"snapshot": True}
 
 
 def test_namespace_added_later_gets_a_link_watcher(mocker):
-    procs = _follow(mocker, "", ["add ns3\n"])
+    checks = iter([False, False, True])
+    _, procs, thread_mock, _ = _follow(
+        mocker, "", ["add ns3\n"], ismount=lambda _path: next(checks)
+    )
 
     assert _link_monitor("ns3") in procs
+    thread_mock.assert_called_once()
+    assert thread_mock.call_args.kwargs["kwargs"] == {"snapshot": False}
+
+
+def test_added_namespace_that_disappears_before_mount_is_skipped(mocker):
+    _, procs, thread_mock, _ = _follow(
+        mocker, "", ["add ns3\n"], ismount=False, exists=False
+    )
+
+    assert _link_monitor("ns3") not in procs
+    thread_mock.assert_not_called()
+
+
+def test_added_namespace_mount_timeout_logs_warning_and_skips(mocker):
+    times = iter([0.0, 2.0])
+    mocker.patch.object(system.time, "monotonic", side_effect=lambda: next(times))
+    warn = mocker.patch.object(system.log, "warning")
+
+    _, procs, thread_mock, _ = _follow(
+        mocker, "", ["add ns3\n"], ismount=False, exists=True
+    )
+
+    assert _link_monitor("ns3") not in procs
+    thread_mock.assert_not_called()
+    warn.assert_called_once()
+    assert "ns3" in warn.call_args.args[0]
 
 
 def test_deleted_namespace_releases_its_link_watcher(mocker):
-    procs = _follow(mocker, "", ["add ns3\n", "delete ns3\n"])
+    _, procs, _, terminate_mock = _follow(mocker, "", ["add ns3\n", "delete ns3\n"])
 
-    procs[_link_monitor("ns3")].terminate.assert_called_once()
+    terminate_mock.assert_called_once_with(procs[_link_monitor("ns3")])
+
+
+def test_stop_terminates_and_reaps_all_watchers(mocker):
+    procs = {}
+
+    def fake_popen(cmd, **kwargs):
+        proc = mocker.Mock()
+        proc.stdout = iter([])
+        proc.stderr = io.StringIO("")
+        proc.wait.return_value = 0
+        procs[tuple(cmd)] = proc
+        return proc
+
+    manager = _make_manager()
+    mocker.patch.object(manager, "_run", return_value="ns1 (id: 0)\nns2\n")
+    mocker.patch.object(system.subprocess, "Popen", side_effect=fake_popen)
+    mocker.patch.object(system, "Thread")
+    terminate_mock = mocker.patch.object(system, "terminate_process")
+
+    manager._start_link_watcher(None, snapshot=True)
+    manager._start_link_watcher("ns1", snapshot=True)
+    manager._start_link_watcher("ns2", snapshot=True)
+    netns_proc = mocker.Mock()
+    manager._netns_watcher = netns_proc
+
+    manager.stop()
+
+    terminated = [call.args[0] for call in terminate_mock.call_args_list]
+    assert set(terminated) == {
+        procs[(system.IP_FILE, "-o", "monitor", "link")],
+        procs[_link_monitor("ns1")],
+        procs[_link_monitor("ns2")],
+        netns_proc,
+    }
+    assert manager._watchers == {}
+    assert manager._netns_watcher is None
+    assert manager._stopped.is_set()
+
+
+async def test_app_lifespan_shutdown_stops_system_manager(mocker):
+    app = app_module.create_app()
+    fake_system_manager = mocker.Mock()
+    mocker.patch(
+        "wlanpi_core.api.api_v1.endpoints.streaming_api.manager.shutdown_all",
+        new_callable=mocker.AsyncMock,
+    )
+
+    async with app.router.lifespan_context(app):
+        app.state.system_manager = fake_system_manager
+
+    fake_system_manager.stop.assert_called_once()
