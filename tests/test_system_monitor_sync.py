@@ -162,7 +162,6 @@ def test_supports_monitor_reads_iw_phy_interface_modes(mocker, output, expected)
 
 
 def _watch(mocker, events, driver="iwlwifi", mon_up=True, wlan0_type="managed"):
-    """Run _watch_iwlwifi_links over `ip -o monitor link` lines; return the link commands."""
     links = {
         "wlan0": "3: wlan0: <BROADCAST,MULTICAST> mtu 1500",
         "wlanpi0": "5: wlanpi0: <BROADCAST,MULTICAST%s> mtu 1500"

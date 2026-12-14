@@ -140,7 +140,6 @@ class SystemManager:
             return None
 
     def _up_core_monitors_beside(self, iface: str, up: dict[str, bool]) -> list[str]:
-        """Return the core monitors up in `up` on iface's phy, for a managed iwlwifi iface."""
         types = self._get_interfaces_by_type()
         if types.get(iface) != "managed" or self._get_driver(iface) != "iwlwifi":
             return []
@@ -164,14 +163,7 @@ class SystemManager:
             self._iface_up(mon)
 
     def _watch_iwlwifi_links(self) -> None:
-        """Reopen an iwlwifi wlanN that comes up while its monitor is up.
-
-        BE200 firmware asserts on the next scan of a managed interface opened
-        while a monitor on its radio is up; opened with the monitor down, it
-        scans cleanly (wlanpi-kernel#82). Core's own scans take the monitor
-        down first (#314); this covers everything else, such as `ip link set
-        wlan0 up` by hand.
-        """
+        """BE200 firmware asserts on a scan of a wlanN opened while its monitor is up."""
         try:
             proc = subprocess.Popen(
                 [IP_FILE, "-o", "monitor", "link"],
@@ -197,7 +189,6 @@ class SystemManager:
             now_up = "UP" in flags
             came_up = now_up and not up.get(name, False)
             up[name] = now_up
-            # The reopen's own down and up come back as events; skip them.
             if not came_up or time.monotonic() < quiet_until.get(name, 0.0):
                 continue
             monitors = self._up_core_monitors_beside(name, up)
@@ -283,7 +274,6 @@ _LINK_RE = re.compile(r"^\d+:\s+([^:@\s]+)[^<]*<([^>]*)>")
 
 
 def _link_name_flags(line: str) -> tuple[str, set[str]]:
-    """Return the name and flags of one `ip -o link` line, or ("", set())."""
     match = _LINK_RE.match(line)
     if not match:
         return "", set()

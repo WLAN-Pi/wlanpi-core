@@ -192,8 +192,6 @@ def bring_interface_up(interface_name: str, namespace: str | None = None) -> boo
         f"Bringing interface {interface_name} up in namespace {namespace or 'root'}"
     )
 
-    # BE200 firmware asserts on the next scan of an interface opened while a
-    # monitor on its radio is up (wlanpi-kernel#82).
     paused = (
         up_sibling_monitors(interface_name, namespace)
         if discovery.interface_driver(interface_name, namespace) == "iwlwifi"
