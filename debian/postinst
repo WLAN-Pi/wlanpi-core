@@ -112,16 +112,10 @@ if [ -d "$NETCFG_DIR" ]; then
 fi
 find /etc/wpa_supplicant -maxdepth 1 -type f -name 'wlan[0-9]*.conf' -exec chmod 0600 {} + 2>/dev/null || true
 
-# An upgrade that drops a Python dependency leaves the bytecode it wrote at run
-# time behind, because dpkg owns only the source files. The surviving directory
-# imports as a namespace package with no attributes, so anyio takes it as sniffio
-# being installed and fails on every request (#504).
-#
-# Clearing __pycache__ in preinst would stop a device breaking on upgrade, since
-# dpkg then rmdirs the emptied directory it owns. It cannot reach a device that
-# already broke: dpkg owns nothing there any more, so the emptied directory stays,
-# and an empty directory is still importable. Removing hollow directories after
-# unpack heals both, and leaves every other package's bytecode alone.
+# dpkg removes a dropped dependency's source files but leaves the bytecode
+# Python wrote at run time. The leftover directory imports as an empty namespace
+# package, so a leftover sniffio makes anyio fail every request. Remove package
+# directories that hold no .py, .pyi or .so file.
 for site_packages in /opt/wlanpi-core/lib/python*/site-packages; do
     [ -d "$site_packages" ] || continue
     for module_dir in "$site_packages"/*/; do
