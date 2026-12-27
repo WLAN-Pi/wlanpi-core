@@ -322,7 +322,7 @@ Regenerate with `tox -e openapi` (writes `docs/openapi.json`) or check with `tox
 - Scan requests return 409 on three conflicts (`wlanpi_core/wpa/scan.py:65-83,565-572`): that interface is scanning, a capture holds a monitor an `iwlwifi` scan must pause, or another `iwlwifi` scan runs in the namespace.
 - In classic mode with automatic WLAN management, startup creates a `SystemManager` that runs `sync_monitor_interfaces` to match monitor interfaces to managed interfaces (`wlanpi_core/core/system.py:18-23`, `wlanpi_core/app.py:365-477`). `WLAN_MANAGEMENT=manual` and other modes skip `sync_monitor_interfaces`.
 - Activating a namespaced network config deletes the configured interface, moves the phy into the namespace, and creates the interface again there. Monitors and other interfaces on that phy move with the phy (`wlanpi_core/services/network_namespace_service.py:923-986`). Look up an interface in its namespace, not only in the root namespace.
-- The API allows 90 requests per minute by default (`wlanpi_core/app.py:757`). Polling tools need gaps between calls to avoid 429 responses.
+- The API allows 90 requests per minute by default (`wlanpi_core/core/rate_limit.py:32`), counted per device id for bearer callers and per client address otherwise; localhost HMAC callers and the WebUI's `wlanpi-webui` token from localhost are exempt. Polling tools need gaps between calls to avoid 429 responses.
 
 ## Building the package
 

@@ -42,3 +42,13 @@ def test_loose_permissions_are_tightened(tmp_path, monkeypatch):
 
     assert stat.S_IMODE(secret_path.stat().st_mode) == 0o600
     assert stat.S_IMODE(secrets_dir.stat().st_mode) == 0o700
+
+
+def test_loose_encryption_key_mode_is_tightened(tmp_path, monkeypatch):
+    _install_manager(tmp_path, monkeypatch)
+    key_path = tmp_path / "secrets" / security_module.ENCRYPTION_KEY_FILE
+    key_path.chmod(0o644)
+
+    _install_manager(tmp_path, monkeypatch)
+
+    assert stat.S_IMODE(key_path.stat().st_mode) == 0o600

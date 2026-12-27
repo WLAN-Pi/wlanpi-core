@@ -5,7 +5,7 @@ import secrets
 import time
 from pathlib import Path
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 from wlanpi_core.constants import ENCRYPTION_KEY_FILE, SECRETS_DIR, SHARED_SECRET_FILE
 from wlanpi_core.core.logging import get_logger
@@ -151,6 +151,9 @@ class SecurityManager:
                 key_path.chmod(0o600)
                 log.debug("Generated new encryption key")
             else:
+                if key_path.stat().st_mode & 0o777 != 0o600:
+                    key_path.chmod(0o600)
+                    log.debug("Updated encryption key file permissions to 0o600")
                 key = key_path.read_bytes()
                 if not key:
                     log.warning("Encryption key file is empty, regenerating...")
@@ -190,3 +193,45 @@ class SecurityManager:
     def decrypt(self, data: bytes) -> bytes:
         """Decrypt data using Fernet."""
         return self.fernet.decrypt(data)
+
+
+ENCRYPTED_KEY_PREFIX = "fernet:"
+
+
+def load_fernet() -> Fernet:
+    """Load the existing Fernet key from the secrets directory.
+
+    For code that runs without a SecurityManager, such as Alembic revisions.
+
+    Raises:
+        SecurityInitError: the key file is missing, empty or invalid.
+    """
+    key_path = Path(SECRETS_DIR) / ENCRYPTION_KEY_FILE
+    try:
+        return Fernet(key_path.read_bytes())
+    except (OSError, ValueError) as e:
+        raise SecurityInitError(f"Cannot load encryption key {key_path}: {e}") from None
+
+
+def seal_signing_key(key: str, fernet: Fernet | None) -> str:
+    """Return the stored form of a signing key: encrypted when fernet is given."""
+    if fernet is None:
+        return key
+    return ENCRYPTED_KEY_PREFIX + fernet.encrypt(key.encode("utf-8")).decode("ascii")
+
+
+def open_signing_key(stored: str, fernet: Fernet | None) -> str:
+    """Return the signing key from its stored form (plaintext passes through).
+
+    Raises:
+        SecurityInitError: the key is encrypted and fernet is None or wrong.
+    """
+    if not stored.startswith(ENCRYPTED_KEY_PREFIX):
+        return stored
+    if fernet is None:
+        raise SecurityInitError("Signing key is encrypted but no key is loaded")
+    try:
+        sealed = stored.removeprefix(ENCRYPTED_KEY_PREFIX).encode("ascii")
+        return fernet.decrypt(sealed).decode("utf-8")
+    except InvalidToken:
+        raise SecurityInitError("Signing key does not decrypt with this key") from None

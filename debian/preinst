@@ -2,6 +2,24 @@
 
 #DEBHELPER#
 
+# BEGIN clear_venv_bytecode
+# The package does not own __pycache__ directories: Python writes them at
+# runtime. When an upgrade drops a dependency, dpkg removes its .py files but
+# not its directory, because the directory still holds the __pycache__.
+# Clearing the caches before unpacking lets dpkg remove a dropped package
+# completely. Python rebuilds them.
+clear_venv_bytecode() {
+    venv="${1:-/opt/wlanpi-core}"
+    [ -d "$venv/lib" ] || return 0
+    find "$venv/lib" -path '*/site-packages/*' -type d -name __pycache__ \
+        -prune -exec rm -rf {} + 2>/dev/null || true
+}
+# END clear_venv_bytecode
+
+if [ "$1" = "upgrade" ]; then
+    clear_venv_bytecode
+fi
+
 if ! ischroot; then
     echo "Stopping wlanpi-core service..."
     deb-systemd-invoke stop wlanpi-core.socket wlanpi-core.service || true

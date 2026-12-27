@@ -10,4 +10,5 @@ from .auth import (
     Token,
     TokenRequest,
     TokenRevokeResponse,
+    WhoamiResponse,
 )

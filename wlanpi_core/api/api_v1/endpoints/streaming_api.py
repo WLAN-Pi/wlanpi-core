@@ -17,6 +17,7 @@ manager = ConnectionManager()
 #: Close code for authentication failures (WebSocket has no HTTP 401).
 WS_AUTH_CLOSE_CODE = 4401
 AUTH_TIMEOUT_SECONDS = 10.0
+REVERIFY_SECONDS = 30.0
 
 
 async def _reject(websocket: WebSocket, code: str, message: str) -> None:
@@ -27,8 +28,17 @@ async def _reject(websocket: WebSocket, code: str, message: str) -> None:
         pass
 
 
-async def _authenticate(websocket: WebSocket) -> bool:
-    """Authenticate the WebSocket's first message.
+async def _token_valid(websocket: WebSocket, token: str) -> bool:
+    try:
+        result = await websocket.app.state.token_manager.verify_token(token)
+    except Exception:
+        log.exception("Capture WS token verification errored")
+        return False
+    return bool(result.is_valid)
+
+
+async def _authenticate(websocket: WebSocket) -> str | None:
+    """Authenticate the WebSocket's first message and return its token.
 
     The first frame must be
     {"command": "auth", "token": "<core JWT>"} within AUTH_TIMEOUT_SECONDS.
@@ -41,7 +51,7 @@ async def _authenticate(websocket: WebSocket) -> bool:
             "Tokens are not accepted in the URL (it is logged); "
             'send {"command": "auth", "token": ...} as the first message.',
         )
-        return False
+        return None
 
     try:
         raw = await asyncio.wait_for(
@@ -50,12 +60,12 @@ async def _authenticate(websocket: WebSocket) -> bool:
         data = json.loads(raw)
     except TimeoutError:
         await _reject(websocket, "AUTH_TIMEOUT", "No auth message received in time.")
-        return False
+        return None
     except (json.JSONDecodeError, KeyError, TypeError):
         await _reject(
             websocket, "AUTH_REQUIRED", "First message must be valid JSON auth."
         )
-        return False
+        return None
 
     if not isinstance(data, dict) or data.get("command") != "auth":
         await _reject(
@@ -63,31 +73,31 @@ async def _authenticate(websocket: WebSocket) -> bool:
             "AUTH_REQUIRED",
             'Authenticate first: {"command": "auth", "token": ...}.',
         )
-        return False
+        return None
 
     token = data.get("token")
     if not isinstance(token, str) or not token:
         await _reject(websocket, "AUTH_FAILED", "Auth message carries no token.")
-        return False
+        return None
 
     try:
         result = await websocket.app.state.token_manager.verify_token(token)
     except Exception:
         log.exception("Capture WS token verification errored")
         await _reject(websocket, "AUTH_FAILED", "Token verification failed.")
-        return False
+        return None
 
     if not result.is_valid:
         await _reject(websocket, "AUTH_FAILED", "Token verification failed.")
-        return False
+        return None
 
     did = result.device_id or (result.payload or {}).get("did")
     if not isinstance(did, str) or not did:
         await _reject(websocket, "AUTH_FAILED", "Token carries no device identity.")
-        return False
+        return None
     manager.authenticate(websocket, did)
     await manager.send_event(websocket, "status", "AUTH_OK", {"did": did})
-    return True
+    return token
 
 
 @router.websocket(
@@ -111,6 +121,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     `{ "command": "auth", "token": "<core JWT>" }` (within 10s); anything else,
     an invalid token, or a `?token=` query parameter closes the socket with
     code 4401. All later commands run as the authenticated principal (`did`).
+    The token is verified again before every command and every 30s while the
+    socket is quiet; once it is revoked or expired the socket gets an
+    `AUTH_FAILED` error and closes with code 4401, which stops its capture.
 
     **Sessions & subscribers:** `start` returns a `session_id` in the
     `CAPTURE_STARTED` event. Any other authenticated connection may
@@ -127,12 +140,23 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     await manager.connect(websocket)
 
     try:
-        if not await _authenticate(websocket):
+        token = await _authenticate(websocket)
+        if token is None:
             return
 
         while True:
             try:
-                msg = await websocket.receive_text()
+                msg = await asyncio.wait_for(
+                    websocket.receive_text(), timeout=REVERIFY_SECONDS
+                )
+            except TimeoutError:
+                msg = None
+            if not await _token_valid(websocket, token):
+                await _reject(websocket, "AUTH_FAILED", "Token is no longer valid.")
+                return
+            if msg is None:
+                continue
+            try:
                 data = json.loads(msg)
             except json.JSONDecodeError:
                 await manager.send_message_event(
