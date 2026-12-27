@@ -3,7 +3,8 @@
 import logging
 from typing import Any
 
-from wlanpi_core.adapters.phy import phy_args
+from wlanpi_core.adapters import discovery
+from wlanpi_core.adapters.phy import phy_args, up_sibling_monitors
 from wlanpi_core.constants import IW_FILE
 from wlanpi_core.models.runcommand_error import RunCommandError
 from wlanpi_core.utils.general import run_command
@@ -191,19 +192,34 @@ def bring_interface_up(interface_name: str, namespace: str | None = None) -> boo
         f"Bringing interface {interface_name} up in namespace {namespace or 'root'}"
     )
 
+    paused = (
+        up_sibling_monitors(interface_name, namespace)
+        if discovery.interface_driver(interface_name, namespace) == "iwlwifi"
+        else []
+    )
     try:
-        cmd = ["ip", "link", "set", interface_name, "up"]
-
-        if namespace is None:
-            run_command(cmd, raise_on_fail=True)
-        else:
-            ns_exec(cmd, namespace=namespace)
-
+        for mon in paused:
+            _set_link(mon, "down", namespace)
+        _set_link(interface_name, "up", namespace)
         log.debug(f"Interface {interface_name} brought up successfully")
         return True
     except RunCommandError as e:
         log.error(f"Failed to bring interface {interface_name} up: {e}")
         raise
+    finally:
+        for mon in paused:
+            try:
+                _set_link(mon, "up", namespace)
+            except RunCommandError as e:
+                log.warning(f"Could not bring {mon} back up: {e}")
+
+
+def _set_link(name: str, state: str, namespace: str | None) -> None:
+    cmd = ["ip", "link", "set", name, state]
+    if namespace is None:
+        run_command(cmd, raise_on_fail=True)
+    else:
+        ns_exec(cmd, namespace=namespace)
 
 
 def bring_interface_down(interface_name: str, namespace: str | None = None) -> bool:

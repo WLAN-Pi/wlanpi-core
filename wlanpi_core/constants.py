@@ -21,6 +21,7 @@ IW_FILE: str = "/sbin/iw"
 IP_FILE: str = "/usr/sbin/ip"
 UFW_FILE: str = "/usr/sbin/ufw"
 ETHTOOL_FILE: str = "/sbin/ethtool"
+STDBUF_FILE: str = "/usr/bin/stdbuf"
 DUMPCAP_FILE: str = "/usr/bin/dumpcap"
 LLDPCTL_FILE: str = "/usr/sbin/lldpctl"
 
